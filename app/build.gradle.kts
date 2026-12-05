@@ -53,8 +53,73 @@ tasks.register("generateProguardRules") {
     }
 }
 
+tasks.register("buildRustAndroidLibs") {
+    group = "Build"
+    description = "Builds rust-core native libraries for all supported Android ABIs."
+    val rustCoreDir = rootProject.file("rust-core")
+    val jniLibsDir = file("src/main/jniLibs")
+    inputs.files(
+        rustCoreDir.resolve("Cargo.toml"),
+        fileTree(rustCoreDir.resolve("src"))
+    )
+    outputs.dir(jniLibsDir)
+
+    doLast {
+        val osName = System.getProperty("os.name").lowercase()
+        val isWindows = osName.contains("win")
+        val hostTag = when {
+            isWindows -> "windows-x86_64"
+            osName.contains("mac") -> "darwin-x86_64"
+            else -> "linux-x86_64"
+        }
+        val cargoExe = if (isWindows) {
+            val userCargo = file("${System.getProperty("user.home")}/.cargo/bin/cargo.exe")
+            if (userCargo.isFile) userCargo.absolutePath else "cargo"
+        } else {
+            "cargo"
+        }
+        val sdkDir = file(
+            System.getenv("ANDROID_HOME")
+                ?: System.getenv("ANDROID_SDK_ROOT")
+                ?: "${System.getProperty("user.home")}/AppData/Local/Android/Sdk"
+        )
+        val ndkDir = System.getenv("ANDROID_NDK_HOME")?.let(::file)?.takeIf { it.isDirectory }
+            ?: sdkDir.resolve("ndk").listFiles()?.filter { it.isDirectory }?.maxByOrNull { it.name }
+            ?: error("Android NDK not found under ${sdkDir}/ndk")
+        val llvmBin = ndkDir.resolve("toolchains/llvm/prebuilt/$hostTag/bin")
+        val ext = if (isWindows) ".cmd" else ""
+
+        val abis = listOf(
+            Triple("aarch64-linux-android", "arm64-v8a", "aarch64-linux-android24-clang$ext"),
+            Triple("armv7-linux-androideabi", "armeabi-v7a", "armv7a-linux-androideabi24-clang$ext"),
+            Triple("x86_64-linux-android", "x86_64", "x86_64-linux-android24-clang$ext"),
+            Triple("i686-linux-android", "x86", "i686-linux-android24-clang$ext")
+        )
+
+        for ((target, abi, clangName) in abis) {
+            val linker = llvmBin.resolve(clangName).absolutePath
+            val envKey = "CARGO_TARGET_${target.uppercase().replace('-', '_')}_LINKER"
+            val proc = ProcessBuilder(cargoExe, "build", "--release", "--target", target)
+                .directory(rustCoreDir)
+                .apply {
+                    environment()[envKey] = linker
+                    environment()["CC_$target"] = linker
+                }
+                .inheritIO()
+                .start()
+            val code = proc.waitFor()
+            if (code != 0) error("cargo build failed for $target (exit $code)")
+
+            val soFile = rustCoreDir.resolve("target/$target/release/librust_core.so")
+            val outDir = jniLibsDir.resolve(abi)
+            outDir.mkdirs()
+            soFile.copyTo(outDir.resolve("librust_core.so"), overwrite = true)
+        }
+    }
+}
+
 tasks.named("preBuild") {
-    dependsOn("generateProguardRules")
+    dependsOn("generateProguardRules", "buildRustAndroidLibs")
 }
 
 tasks.register("uninstall") {

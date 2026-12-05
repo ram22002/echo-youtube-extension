@@ -1,12 +1,24 @@
 package dev.brahmkshatriya.echo.extension.utils
 
+import dev.brahmkshatriya.echo.extension.rust.RustCore
+import kotlinx.serialization.json.Json
 import java.security.MessageDigest
 
 object CookieParser {
+    private val json = Json
+
     /**
      * Parses a cookie string (e.g. "a=1; b=2") into a Map of cookie names to values.
      */
     fun parse(cookie: String): Map<String, String> {
+        if (RustCore.isAvailable) {
+            val pairs = json.decodeFromString<List<List<String>>>(RustCore.parseCookiesJson(cookie))
+            return LinkedHashMap<String, String>(pairs.size).apply {
+                for (pair in pairs) {
+                    if (pair.size >= 2) put(pair[0], pair[1])
+                }
+            }
+        }
         return cookie.split(';')
             .map { it.trim() }
             .filter { it.isNotEmpty() }
@@ -30,6 +42,9 @@ object CookieParser {
      * Keeps cookies fresh when YouTube / Google updates session cookies like __Secure-1PSIDTS.
      */
     fun mergeCookies(existingCookie: String, setCookieHeaders: List<String>): String {
+        if (RustCore.isAvailable) {
+            return RustCore.mergeCookies(existingCookie, setCookieHeaders.toTypedArray())
+        }
         if (setCookieHeaders.isEmpty()) return existingCookie
         val map = parse(existingCookie).toMutableMap()
         for (header in setCookieHeaders) {
@@ -67,6 +82,9 @@ object CookieParser {
      * Generate standard SAPISIDHASH for YouTube Music API authentication.
      */
     fun generateSapisidHash(sapisid: String, origin: String = "https://music.youtube.com"): String {
+        if (RustCore.isAvailable) {
+            return RustCore.generateSapisidHash(sapisid, origin)
+        }
         val currentTime = System.currentTimeMillis() / 1000
         return formatSapisidHash("SAPISIDHASH", sapisid, origin, currentTime)
     }
@@ -77,11 +95,17 @@ object CookieParser {
      * This ensures the auth token never expires between requests and matches YouTube's expected format.
      */
     fun generateDynamicAuthHeader(cookieMap: Map<String, String>, origin: String = "https://music.youtube.com"): String {
+        if (RustCore.isAvailable) {
+            return RustCore.generateDynamicAuthHeader(serialize(cookieMap), origin)
+        }
         val sapisid = getSapisid(cookieMap) ?: return ""
         return generateSapisidHash(sapisid, origin)
     }
 
     fun hasValidSapisid(cookie: String): Boolean {
+        if (RustCore.isAvailable) {
+            return RustCore.hasValidSapisid(cookie)
+        }
         val cookieMap = parse(cookie)
         return getSapisid(cookieMap) != null
     }

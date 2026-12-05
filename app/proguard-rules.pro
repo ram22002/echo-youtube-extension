@@ -19,3 +19,4 @@
 -dontwarn com.google.re2j.Pattern
 
 -keep class kotlinx.serialization.** { *; }
+-keep class dev.brahmkshatriya.echo.extension.rust.RustCore { *; }

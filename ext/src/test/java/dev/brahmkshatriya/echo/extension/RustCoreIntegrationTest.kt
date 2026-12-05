@@ -1,0 +1,51 @@
+package dev.brahmkshatriya.echo.extension
+
+import dev.brahmkshatriya.echo.extension.rust.RustCore
+import dev.brahmkshatriya.echo.extension.streaming.redactedStreamUrl
+import dev.brahmkshatriya.echo.extension.utils.CookieParser
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RustCoreIntegrationTest {
+
+    @Test
+    fun `rust native library is loaded via jni`() {
+        assertTrue(
+            "Expected rust_core native library to load for Kotlin/JNI integration tests",
+            RustCore.isAvailable
+        )
+    }
+
+    @Test
+    fun `cookie parser and sapisidhash round-trip through jni`() {
+        val cookie = "SAPISID=test_sapisid; SID=abc; SAPISID=updated_sapisid"
+        val parsed = CookieParser.parse(cookie)
+        assertEquals("updated_sapisid", parsed["SAPISID"])
+        assertEquals("abc", parsed["SID"])
+
+        val merged = CookieParser.mergeCookies(
+            "SAPISID=old; SID=123",
+            listOf("__Secure-1PSIDTS=ts_val; Path=/; Secure")
+        )
+        assertEquals("SAPISID=old; SID=123; __Secure-1PSIDTS=ts_val", merged)
+
+        assertTrue(CookieParser.hasValidSapisid(merged))
+        assertFalse(CookieParser.hasValidSapisid("SID=only"))
+
+        val auth = CookieParser.generateDynamicAuthHeader(parsed, "https://music.youtube.com")
+        assertTrue(auth.startsWith("SAPISIDHASH "))
+        assertTrue(auth.contains("_"))
+    }
+
+    @Test
+    fun `redacted stream url strips sensitive query parameters via jni`() {
+        val url = "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=251&pot=secret&sig=abc"
+        assertEquals(
+            "https://rr1---sn-abc.googlevideo.com/videoplayback",
+            url.redactedStreamUrl()
+        )
+        assertEquals("<unparsable>", "not a url".redactedStreamUrl())
+    }
+}

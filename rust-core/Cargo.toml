@@ -1,0 +1,20 @@
+[package]
+name = "rust_core"
+version = "0.1.0"
+edition = "2021"
+description = "Rust core library for Echo YouTube Music extension"
+
+[lib]
+name = "rust_core"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+jni = "0.21"
+serde_json = "1.0"
+sha1 = "0.10"
+url = "2.5"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = "symbols"
