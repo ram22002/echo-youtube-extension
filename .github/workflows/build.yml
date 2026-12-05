@@ -28,13 +28,29 @@ jobs:
           java-version: 17
           cache: 'gradle'
 
+      - name: Setup Rust & Android targets
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android,i686-linux-android
+
+      - name: Ensure Android NDK
+        run: |
+          if [ -z "${ANDROID_NDK_HOME:-}" ] && [ ! -d "$ANDROID_HOME/ndk" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;27.0.12077973"
+          fi
+
       - name: Cook Env
         run: |
           echo -e "## ${{ env.NAME }}\n${{ github.event.head_commit.message }}" > commit.txt
           version=$( echo ${{ github.sha }} | cut -c1-7 )
           echo "VERSION=v$version" >> $GITHUB_ENV
           echo "APP_PATH=app/build/${{ env.TAG }}-$version.eapk" >> $GITHUB_ENV
-          echo "${{ secrets.KEYSTORE_B64 }}" | tr -d '\r' | base64 -d > $GITHUB_WORKSPACE/signing-key.jks
+          if [ -n "${{ secrets.KEYSTORE_B64 }}" ]; then
+            echo "${{ secrets.KEYSTORE_B64 }}" | tr -d '\r' | base64 -d > $GITHUB_WORKSPACE/signing-key.jks
+            echo "HAS_KEYSTORE=true" >> $GITHUB_ENV
+          else
+            echo "HAS_KEYSTORE=false" >> $GITHUB_ENV
+          fi
           chmod +x ./gradlew
 
       - name: Build with Gradle
@@ -43,13 +59,19 @@ jobs:
           KEYSTORE_PASS: ${{ secrets.PASSWORD }}
           RAW_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
-          ALIAS=$(echo -n "$RAW_ALIAS" | tr -d '\r\n ')
-          [ -z "$ALIAS" ] && ALIAS="key0"
-          PASS=$(echo -n "$KEYSTORE_PASS" | tr -d '\r\n')
-          ./gradlew assembleRelease -Pandroid.injected.signing.store.file="$KEYSTORE_FILE" -Pandroid.injected.signing.store.password="$PASS" -Pandroid.injected.signing.key.alias="$ALIAS" -Pandroid.injected.signing.key.password="$PASS"
+          if [ "$HAS_KEYSTORE" = "true" ]; then
+            ALIAS=$(echo -n "$RAW_ALIAS" | tr -d '\r\n ')
+            [ -z "$ALIAS" ] && ALIAS="key0"
+            PASS=$(echo -n "$KEYSTORE_PASS" | tr -d '\r\n')
+            ./gradlew assembleRelease -Pandroid.injected.signing.store.file="$KEYSTORE_FILE" -Pandroid.injected.signing.store.password="$PASS" -Pandroid.injected.signing.key.alias="$ALIAS" -Pandroid.injected.signing.key.password="$PASS"
+            APK_OUT="app/build/outputs/apk/release/app-release.apk"
+          else
+            ./gradlew assembleRelease
+            APK_OUT="app/build/outputs/apk/release/app-release-unsigned.apk"
+          fi
           mkdir -p app/build
-          cp app/build/outputs/apk/release/app-release.apk ${{ env.APP_PATH }}
-          cp app/build/outputs/apk/release/app-release.apk app/build/${{ env.TAG }}-${{ env.VERSION }}.apk
+          cp "$APK_OUT" ${{ env.APP_PATH }}
+          cp "$APK_OUT" app/build/${{ env.TAG }}-${{ env.VERSION }}.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4

@@ -83,7 +83,8 @@ tasks.register("buildRustAndroidLibs") {
                 ?: System.getenv("ANDROID_SDK_ROOT")
                 ?: "${System.getProperty("user.home")}/AppData/Local/Android/Sdk"
         )
-        val ndkDir = System.getenv("ANDROID_NDK_HOME")?.let(::file)?.takeIf { it.isDirectory }
+        val ndkDir = (System.getenv("ANDROID_NDK_HOME") ?: System.getenv("ANDROID_NDK_LATEST_HOME"))
+            ?.let(::file)?.takeIf { it.isDirectory }
             ?: sdkDir.resolve("ndk").listFiles()?.filter { it.isDirectory }?.maxByOrNull { it.name }
             ?: error("Android NDK not found under ${sdkDir}/ndk")
         val llvmBin = ndkDir.resolve("toolchains/llvm/prebuilt/$hostTag/bin")
