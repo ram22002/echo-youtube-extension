@@ -1,7 +1,10 @@
 package dev.brahmkshatriya.echo.extension.streaming
 
+import dev.brahmkshatriya.echo.extension.rust.RustCore
+import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 
 /**
@@ -136,6 +139,11 @@ enum class SpoofClient(
     );
 
     fun buildClientContext(visitorId: String? = null): JsonObject {
+        if (RustCore.isAvailable) {
+            RustCore.buildClientContextJson(id, visitorId)?.let { raw ->
+                return Json.parseToJsonElement(raw).jsonObject
+            }
+        }
         return buildJsonObject {
             put("client", buildJsonObject {
                 put("clientName", clientName)

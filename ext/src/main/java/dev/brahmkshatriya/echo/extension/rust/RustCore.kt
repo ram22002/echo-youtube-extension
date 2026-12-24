@@ -56,4 +56,22 @@ internal object RustCore {
 
     @JvmStatic
     external fun upgradeThumbnailUrl(rawUrl: String, highQuality: Boolean): String
+
+    @JvmStatic
+    external fun cleanArtistName(name: String): String
+
+    @JvmStatic
+    external fun isArtistDelimiter(text: String): Boolean
+
+    @JvmStatic
+    external fun isMetadataRun(text: String): Boolean
+
+    @JvmStatic
+    external fun shouldSplitArtist(name: String): Boolean
+
+    @JvmStatic
+    external fun splitArtistNamesJson(name: String): String
+
+    @JvmStatic
+    external fun buildClientContextJson(clientId: String, visitorId: String?): String?
 }
