@@ -80,4 +80,18 @@ class RustCoreIntegrationTest {
         assertEquals("VISIONOS", client["clientName"]!!.jsonPrimitive.content)
         assertEquals("VIS_TEST", client["visitorData"]!!.jsonPrimitive.content)
     }
+
+    @Test
+    fun `hls master playlist sorting round-trips through jni`() {
+        val input = """
+            #EXTM3U
+            #EXT-X-STREAM-INF:BANDWIDTH=1000,RESOLUTION=256x144
+            144.m3u8
+            #EXT-X-STREAM-INF:BANDWIDTH=5000,RESOLUTION=1280x720
+            720.m3u8
+        """.trimIndent()
+        val out = dev.brahmkshatriya.echo.extension.streaming.sortHlsMasterPlaylist(input)
+        val urls = out.lines().filter { it.isNotEmpty() && !it.startsWith("#") }
+        assertEquals(listOf("720.m3u8", "144.m3u8"), urls)
+    }
 }

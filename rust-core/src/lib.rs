@@ -1,5 +1,6 @@
 pub mod artist_utils;
 pub mod cookie;
+pub mod hls;
 pub mod jni_bridge;
 pub mod json_utils;
 pub mod spoof_client;

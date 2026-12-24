@@ -74,4 +74,7 @@ internal object RustCore {
 
     @JvmStatic
     external fun buildClientContextJson(clientId: String, visitorId: String?): String?
+
+    @JvmStatic
+    external fun sortHlsMasterPlaylist(m3u8Content: String): String
 }
