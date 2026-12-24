@@ -8,6 +8,7 @@ import dev.brahmkshatriya.echo.extension.YtmKtVideoFormatsEndpoint
 import dev.brahmkshatriya.echo.extension.endpoints.EchoVideoEndpoint
 import dev.brahmkshatriya.echo.extension.endpoints.EchoVisitorEndpoint
 import dev.brahmkshatriya.echo.extension.endpoints.YoutubeFormatResponse
+import dev.brahmkshatriya.echo.extension.rust.RustCore
 import dev.brahmkshatriya.echo.extension.utils.stringSetting
 import dev.toastbits.ytmkt.impl.youtubei.YoutubeiApi
 import kotlinx.coroutines.Dispatchers
@@ -1419,6 +1420,9 @@ class YouTubeStreamResolver(
  * follows the playing variant. See `HlsPlaylistTransformTest`.
  */
 internal fun sortHlsMasterPlaylist(m3u8Content: String): String {
+    if (RustCore.isAvailable) {
+        return RustCore.sortHlsMasterPlaylist(m3u8Content)
+    }
     val lines = m3u8Content.lines()
     val headerLines = mutableListOf<String>()
     val variantPairs = mutableListOf<Pair<String, String>>()

@@ -2,7 +2,7 @@ use jni::objects::{JClass, JObjectArray, JString};
 use jni::sys::{jboolean, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
-use crate::{artist_utils, cookie, json_utils, spoof_client, thumbnail, token_policy};
+use crate::{artist_utils, cookie, hls, json_utils, spoof_client, thumbnail, token_policy};
 
 fn get_string(env: &mut JNIEnv, input: &JString) -> Option<String> {
     if input.is_null() {
@@ -249,4 +249,15 @@ pub extern "system" fn Java_dev_brahmkshatriya_echo_extension_rust_RustCore_buil
         Some(json) => new_jstring(&mut env, &json),
         None => std::ptr::null_mut(),
     }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_brahmkshatriya_echo_extension_rust_RustCore_sortHlsMasterPlaylist(
+    mut env: JNIEnv,
+    _class: JClass,
+    m3u8_content: JString,
+) -> jni::sys::jstring {
+    let raw = get_string(&mut env, &m3u8_content).unwrap_or_default();
+    let sorted = hls::sort_hls_master_playlist(&raw);
+    new_jstring(&mut env, &sorted)
 }
