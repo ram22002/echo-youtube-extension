@@ -1,4 +1,4 @@
-use url::Url;
+use crate::url_utils::{percent_encode_query_component, ParsedUrl};
 
 /// Returns true if the given Innertube `clientName` requires a PO Token on direct HTTPS stream URLs.
 pub fn requires_stream_token(client_name: &str) -> bool {
@@ -29,38 +29,55 @@ pub fn with_po_token(raw_url: &str, token: Option<&str>) -> String {
         _ => return raw_url.to_string(),
     };
 
-    let mut parsed = match Url::parse(raw_url) {
-        Ok(u) => u,
-        Err(_) => return raw_url.to_string(),
+    let parsed = match ParsedUrl::parse(raw_url) {
+        Some(u) => u,
+        None => return raw_url.to_string(),
     };
 
-    let is_googlevideo = parsed
-        .host_str()
-        .is_some_and(|h| ends_with_ignore_ascii_case(h, "googlevideo.com"));
-    if !is_googlevideo {
+    if !ends_with_ignore_ascii_case(parsed.host, "googlevideo.com") {
         return raw_url.to_string();
     }
 
-    if parsed.query_pairs().any(|(k, v)| k == "pot" && v == token) {
-        return raw_url.to_string();
-    }
+    let encoded_token = percent_encode_query_component(token);
+    let mut kept_pairs: Vec<&str> = Vec::new();
+    let mut already_matches = false;
 
-    let preserved: Vec<(String, String)> = parsed
-        .query_pairs()
-        .filter(|(k, _)| k != "pot")
-        .map(|(k, v)| (k.into_owned(), v.into_owned()))
-        .collect();
-
-    {
-        let mut qp = parsed.query_pairs_mut();
-        qp.clear();
-        for (k, v) in preserved {
-            qp.append_pair(&k, &v);
+    if let Some(q) = parsed.query {
+        for pair in q.split('&') {
+            if pair.is_empty() {
+                continue;
+            }
+            let key = pair.split_once('=').map(|(k, _)| k).unwrap_or(pair);
+            if key == "pot" {
+                let val = pair.split_once('=').map(|(_, v)| v).unwrap_or("");
+                if val == token || val == encoded_token {
+                    already_matches = true;
+                }
+            } else {
+                kept_pairs.push(pair);
+            }
         }
-        qp.append_pair("pot", token);
     }
 
-    parsed.to_string()
+    if already_matches {
+        return raw_url.to_string();
+    }
+
+    kept_pairs.push("pot_placeholder");
+    let mut new_query = String::new();
+    for (idx, pair) in kept_pairs.iter().enumerate() {
+        if idx > 0 {
+            new_query.push('&');
+        }
+        if *pair == "pot_placeholder" {
+            new_query.push_str("pot=");
+            new_query.push_str(&encoded_token);
+        } else {
+            new_query.push_str(pair);
+        }
+    }
+
+    parsed.format_with_query(&new_query)
 }
 
 /// Normalizes a user-supplied PO Token server base URL.
@@ -93,14 +110,9 @@ pub fn normalized_po_token_base_url(raw: &str) -> Option<String> {
 
 /// Returns `scheme://host/path` without sensitive query parameters (`pot`, `sig`, `expire`, `ip`).
 pub fn redacted_stream_url(raw_url: &str) -> String {
-    match Url::parse(raw_url) {
-        Ok(u) => format!(
-            "{}://{}{}",
-            u.scheme(),
-            u.host_str().unwrap_or(""),
-            u.path()
-        ),
-        Err(_) => "<unparsable>".to_string(),
+    match ParsedUrl::parse(raw_url) {
+        Some(u) => format!("{}://{}{}", u.scheme, u.host, u.path),
+        None => "<unparsable>".to_string(),
     }
 }
 
@@ -114,22 +126,16 @@ mod tests {
     #[test]
     fn appends_and_replaces_pot_without_duplicating() {
         let with_tok = with_po_token(STREAM_URL, Some("TOKEN"));
-        let parsed = Url::parse(&with_tok).unwrap();
-        let pots: Vec<_> = parsed
-            .query_pairs()
-            .filter(|(k, _)| k == "pot")
-            .map(|(_, v)| v.into_owned())
-            .collect();
-        assert_eq!(pots, vec!["TOKEN"]);
+        assert_eq!(
+            with_tok,
+            "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=251&sig=abc&expire=123&pot=TOKEN"
+        );
 
         let replaced = with_po_token(&with_tok, Some("TOKEN2"));
-        let parsed2 = Url::parse(&replaced).unwrap();
-        let pots2: Vec<_> = parsed2
-            .query_pairs()
-            .filter(|(k, _)| k == "pot")
-            .map(|(_, v)| v.into_owned())
-            .collect();
-        assert_eq!(pots2, vec!["TOKEN2"]);
+        assert_eq!(
+            replaced,
+            "https://rr1---sn-abc.googlevideo.com/videoplayback?itag=251&sig=abc&expire=123&pot=TOKEN2"
+        );
     }
 
     #[test]

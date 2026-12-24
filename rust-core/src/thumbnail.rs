@@ -1,4 +1,4 @@
-use url::Url;
+use crate::url_utils::ParsedUrl;
 
 const TARGET_SIZE: u32 = 1200;
 
@@ -67,43 +67,33 @@ pub fn upgrade_thumbnail_url(raw_url: &str, high_quality: bool) -> String {
         return raw_url.to_string();
     }
 
-    let mut parsed = match Url::parse(raw_url) {
-        Ok(u) => u,
-        Err(_) => return raw_url.to_string(),
-    };
-
-    let host = match parsed.host_str() {
-        Some(h) => h.to_string(),
+    let parsed = match ParsedUrl::parse(raw_url) {
+        Some(u) => u,
         None => return raw_url.to_string(),
     };
 
-    if is_google_image_host(&host) {
-        let path = parsed.path().to_string();
-        if let Some(eq_idx) = path.rfind('=') {
-            let prefix = &path[..eq_idx + 1];
-            let params = &path[eq_idx + 1..];
+    if is_google_image_host(parsed.host) {
+        if let Some(eq_idx) = parsed.path.rfind('=') {
+            let prefix = &parsed.path[..eq_idx + 1];
+            let params = &parsed.path[eq_idx + 1..];
             if !params.contains('/') {
                 if let Some(upgraded) = upscale_fife_params(params) {
-                    parsed.set_path(&format!("{prefix}{upgraded}"));
-                    return parsed.to_string();
+                    return parsed.format_with_path(&format!("{prefix}{upgraded}"));
                 }
             }
         }
         return raw_url.to_string();
     }
 
-    if is_ytimg_host(&host) {
-        let path = parsed.path().to_string();
+    if is_ytimg_host(parsed.host) {
         for low in ["/default.jpg", "/mqdefault.jpg"] {
-            if let Some(prefix) = path.strip_suffix(low) {
-                parsed.set_path(&format!("{prefix}/hqdefault.jpg"));
-                return parsed.to_string();
+            if let Some(prefix) = parsed.path.strip_suffix(low) {
+                return parsed.format_with_path(&format!("{prefix}/hqdefault.jpg"));
             }
         }
         for low in ["/default.webp", "/mqdefault.webp"] {
-            if let Some(prefix) = path.strip_suffix(low) {
-                parsed.set_path(&format!("{prefix}/hqdefault.webp"));
-                return parsed.to_string();
+            if let Some(prefix) = parsed.path.strip_suffix(low) {
+                return parsed.format_with_path(&format!("{prefix}/hqdefault.webp"));
             }
         }
     }
