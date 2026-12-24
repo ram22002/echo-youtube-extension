@@ -1,4 +1,4 @@
-use serde_json::{Map, Value};
+use crate::json_utils::push_json_str;
 
 struct SpoofProfile {
     id: &'static str,
@@ -110,39 +110,42 @@ pub fn build_client_context_json(client_id: &str, visitor_id: Option<&str>) -> O
         .iter()
         .find(|p| p.id.eq_ignore_ascii_case(client_id))?;
 
-    let mut client = Map::new();
-    client.insert(
-        "clientName".to_string(),
-        Value::String(profile.client_name.to_string()),
-    );
-    client.insert(
-        "clientVersion".to_string(),
-        Value::String(profile.client_version.to_string()),
-    );
+    let mut out = String::from("{\"client\":{");
+    let mut first = true;
+    let mut push_field = |key: &str, val: &str| {
+        if !first {
+            out.push(',');
+        }
+        first = false;
+        push_json_str(&mut out, key);
+        out.push(':');
+        push_json_str(&mut out, val);
+    };
+
+    push_field("clientName", profile.client_name);
+    push_field("clientVersion", profile.client_version);
     if let Some(v) = profile.platform {
-        client.insert("platform".to_string(), Value::String(v.to_string()));
+        push_field("platform", v);
     }
     if let Some(v) = profile.device_make {
-        client.insert("deviceMake".to_string(), Value::String(v.to_string()));
+        push_field("deviceMake", v);
     }
     if let Some(v) = profile.device_model {
-        client.insert("deviceModel".to_string(), Value::String(v.to_string()));
+        push_field("deviceModel", v);
     }
     if let Some(v) = profile.os_name {
-        client.insert("osName".to_string(), Value::String(v.to_string()));
+        push_field("osName", v);
     }
     if let Some(v) = profile.os_version {
-        client.insert("osVersion".to_string(), Value::String(v.to_string()));
+        push_field("osVersion", v);
     }
-    client.insert("hl".to_string(), Value::String("en".to_string()));
-    client.insert("gl".to_string(), Value::String("US".to_string()));
+    push_field("hl", "en");
+    push_field("gl", "US");
     if let Some(vis) = visitor_id.filter(|v| !v.trim().is_empty()) {
-        client.insert("visitorData".to_string(), Value::String(vis.to_string()));
+        push_field("visitorData", vis);
     }
-
-    let mut root = Map::new();
-    root.insert("client".to_string(), Value::Object(client));
-    Some(Value::Object(root).to_string())
+    out.push_str("}}");
+    Some(out)
 }
 
 #[cfg(test)]
@@ -152,19 +155,17 @@ mod tests {
     #[test]
     fn builds_visionos_context_with_optional_visitor_data() {
         let json_str = build_client_context_json("visionos", Some("VIS123")).unwrap();
-        let v: Value = serde_json::from_str(&json_str).unwrap();
-        assert_eq!(v["client"]["clientName"], "VISIONOS");
-        assert_eq!(v["client"]["clientVersion"], "1.02");
-        assert_eq!(v["client"]["deviceModel"], "RealityDevice14,1");
-        assert_eq!(v["client"]["visitorData"], "VIS123");
+        assert!(json_str.contains("\"clientName\":\"VISIONOS\""));
+        assert!(json_str.contains("\"clientVersion\":\"1.02\""));
+        assert!(json_str.contains("\"deviceModel\":\"RealityDevice14,1\""));
+        assert!(json_str.contains("\"visitorData\":\"VIS123\""));
     }
 
     #[test]
     fn omits_blank_visitor_data_and_unknown_clients() {
         let json_str = build_client_context_json("web_remix", Some("   ")).unwrap();
-        let v: Value = serde_json::from_str(&json_str).unwrap();
-        assert_eq!(v["client"]["clientName"], "WEB_REMIX");
-        assert!(v["client"].get("visitorData").is_none());
+        assert!(json_str.contains("\"clientName\":\"WEB_REMIX\""));
+        assert!(!json_str.contains("visitorData"));
         assert!(build_client_context_json("unknown_client", None).is_none());
     }
 }

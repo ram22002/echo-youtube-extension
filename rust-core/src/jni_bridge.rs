@@ -2,7 +2,7 @@ use jni::objects::{JClass, JObjectArray, JString};
 use jni::sys::{jboolean, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
-use crate::{artist_utils, cookie, spoof_client, thumbnail, token_policy};
+use crate::{artist_utils, cookie, json_utils, spoof_client, thumbnail, token_policy};
 
 fn get_string(env: &mut JNIEnv, input: &JString) -> Option<String> {
     if input.is_null() {
@@ -25,7 +25,7 @@ pub extern "system" fn Java_dev_brahmkshatriya_echo_extension_rust_RustCore_pars
 ) -> jni::sys::jstring {
     let raw = get_string(&mut env, &cookie_str).unwrap_or_default();
     let parsed = cookie::parse_cookies(&raw);
-    let json = serde_json::to_string(parsed.entries()).unwrap_or_else(|_| "[]".to_string());
+    let json = json_utils::encode_string_pairs(parsed.entries());
     new_jstring(&mut env, &json)
 }
 
@@ -232,7 +232,7 @@ pub extern "system" fn Java_dev_brahmkshatriya_echo_extension_rust_RustCore_spli
 ) -> jni::sys::jstring {
     let raw = get_string(&mut env, &name).unwrap_or_default();
     let names = artist_utils::split_artist_names(&raw);
-    let json = serde_json::to_string(&names).unwrap_or_else(|_| "[]".to_string());
+    let json = json_utils::encode_string_array(&names);
     new_jstring(&mut env, &json)
 }
 
