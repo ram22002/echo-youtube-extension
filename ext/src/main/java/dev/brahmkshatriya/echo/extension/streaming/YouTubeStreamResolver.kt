@@ -59,7 +59,9 @@ class YouTubeStreamResolver(
             url.contains("c=IOS") -> SpoofClient.IOS.userAgent
             url.contains("c=TVHTML5") -> SpoofClient.TV.userAgent
             url.contains("c=MWEB") -> SpoofClient.MWEB.userAgent
-            else -> "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+            url.contains("c=WEB_REMIX") -> SpoofClient.WEB_REMIX.userAgent
+            url.contains("c=WEB_EMBEDDED_PLAYER") -> SpoofClient.WEB_EMBEDDED.userAgent
+            else -> SpoofClient.WEB_REMIX.userAgent
         }
     }
 
@@ -245,12 +247,13 @@ class YouTubeStreamResolver(
     }
 
     /**
-     * Token-free lanes (visionOS, iOS, TV) hand out signed URLs in a single
-     * response and are trusted; only web/unknown lanes get the extra health check
-     * that guards against caching a 403.
+     * Probe every lane for HTTP 403 before returning or caching its URLs.
+     * Even token-free lanes (visionOS, iOS, TV) can return 403 URLs on certain
+     * tracks or IP/rollout changes; rejecting them here lets the cascade fall
+     * through to TV_CURRENT / WEB_REMIX (with PO Token) / RealNewPipe.
      */
-    private fun shouldProbe(client: SpoofClient?): Boolean =
-        client == null || client.requiresStreamToken
+    @Suppress("UNUSED_PARAMETER")
+    private fun shouldProbe(client: SpoofClient?): Boolean = true
 
     suspend fun resolveStreamable(videoId: String): Streamable.Media {
         return resolveStreamable(null, videoId)
@@ -917,14 +920,9 @@ class YouTubeStreamResolver(
             onResult = { fetch ->
                 val result = extractFetched(videoId, fetch, isVideoRequest, targetHeight, timing)
 
-                // visionOS is both the default lane and the one whose URLs are
-                // known-playable, so a win from it is trusted as before. A TV win
-                // is only used after a 403 health check: otherwise a slightly
-                // faster but dead TV URL could shadow a perfectly good visionOS
-                // result that arrived microseconds later. If the check fails, the
-                // race simply moves on to the next buffered lane.
-                val acceptable = result is ExtractionResult.Success &&
-                    (fetch.clientSpoof == SpoofClient.VISIONOS || verifyFastLane(result, timing))
+                // extractFetched already probes the selected source(s) for HTTP 403
+                // via shouldProbe(), so any ExtractionResult.Success is verified.
+                val acceptable = result is ExtractionResult.Success
 
                 if (acceptable) {
                     winner = result
