@@ -56,7 +56,7 @@ class ExtensionComponents(
     //Core Settings
     
     val thumbnailQuality: ThumbnailProvider.Quality
-        get() = if (settings.getBoolean("high_quality") == true) {
+        get() = if (settings.getBoolean("high_quality") != false) {
             ThumbnailProvider.Quality.HIGH
         } else {
             ThumbnailProvider.Quality.LOW

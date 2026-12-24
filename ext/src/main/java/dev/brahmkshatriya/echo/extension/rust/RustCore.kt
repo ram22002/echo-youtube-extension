@@ -53,4 +53,7 @@ internal object RustCore {
 
     @JvmStatic
     external fun redactedStreamUrl(rawUrl: String): String
+
+    @JvmStatic
+    external fun upgradeThumbnailUrl(rawUrl: String, highQuality: Boolean): String
 }

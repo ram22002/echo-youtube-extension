@@ -19,6 +19,7 @@ import dev.brahmkshatriya.echo.common.models.User
 import dev.brahmkshatriya.echo.extension.YoutubeExtension.Companion.ENGLISH
 import dev.brahmkshatriya.echo.extension.YoutubeExtension.Companion.SINGLES
 import dev.brahmkshatriya.echo.extension.endpoints.GoogleAccountResponse
+import dev.brahmkshatriya.echo.extension.rust.RustCore
 import dev.toastbits.ytmkt.impl.youtubei.YoutubeiApi
 import dev.toastbits.ytmkt.model.external.ThumbnailProvider
 import dev.toastbits.ytmkt.model.external.mediaitem.MediaItemLayout
@@ -173,7 +174,7 @@ fun YtmPlaylist.toPlaylist(
             id = id,
             title = name ?: "Unknown",
             isEditable = bool.getOrNull(1) ?: false,
-            cover = thumbnail_provider?.getThumbnailUrl(quality)?.toImageHolder(mapOf()),
+            cover = thumbnail_provider?.getThumbnailUrl(quality)?.upgradeThumbnailUrl(quality)?.toImageHolder(mapOf()),
             authors = artists?.map { it.toUser(quality) }?.let { ModelTypeHelper.safeArtistListConversion(it) } ?: emptyList(),
             trackCount = item_count?.toLong(),
             duration = total_duration?.toLong(),
@@ -212,7 +213,7 @@ fun YtmPlaylist.toAlbum(
             id = id,
             title = name ?: "Unknown",
             isExplicit = bool.firstOrNull() ?: false,
-            cover = thumbnail_provider?.getThumbnailUrl(quality)?.toImageHolder(mapOf()),
+            cover = thumbnail_provider?.getThumbnailUrl(quality)?.upgradeThumbnailUrl(quality)?.toImageHolder(mapOf()),
             artists = artists
                 ?.filter {
                     !it.name.isNullOrBlank() &&
@@ -310,7 +311,7 @@ fun YtmSong.toTrack(
             title = name ?: "Unknown",
             type = trackType,
             artists = resolvedArtists,
-            cover = thumbnail_provider?.getThumbnailUrl(quality)?.toImageHolder(crop = true)
+            cover = thumbnail_provider?.getThumbnailUrl(quality)?.upgradeThumbnailUrl(quality)?.toImageHolder(crop = true)
                 ?: resolvedAlbum?.cover
                 ?: getCover(id, quality),
             album = resolvedAlbum,
@@ -364,6 +365,15 @@ fun YtmSong.toTrack(
     }
 }
 
+internal fun String.upgradeThumbnailUrl(quality: ThumbnailProvider.Quality): String {
+    if (quality != ThumbnailProvider.Quality.HIGH) return this
+    return if (RustCore.isAvailable) {
+        RustCore.upgradeThumbnailUrl(this, true)
+    } else {
+        this
+    }
+}
+
 private fun getCover(
     id: String,
     quality: ThumbnailProvider.Quality
@@ -381,7 +391,7 @@ fun YtmArtist.toArtist(
         Artist(
             id = id,
             name = name ?: "Unknown",
-            cover = thumbnail_provider?.getThumbnailUrl(quality)?.toImageHolder(mapOf()),
+            cover = thumbnail_provider?.getThumbnailUrl(quality)?.upgradeThumbnailUrl(quality)?.toImageHolder(mapOf()),
             bio = description,
             extras = mutableMapOf<String, String>().apply {
                 subscribe_channel_id?.let { put("subId", it) }
@@ -417,7 +427,7 @@ fun YtmArtist.toUser(
         User(
             id = id,
             name = name ?: "Unknown",
-            cover = thumbnail_provider?.getThumbnailUrl(quality)?.toImageHolder(mapOf()),
+            cover = thumbnail_provider?.getThumbnailUrl(quality)?.upgradeThumbnailUrl(quality)?.toImageHolder(mapOf()),
             subtitle = subscriberCountText,
             extras = mutableMapOf<String, String>().apply {
                 subscribe_channel_id?.let { put("subId", it) }

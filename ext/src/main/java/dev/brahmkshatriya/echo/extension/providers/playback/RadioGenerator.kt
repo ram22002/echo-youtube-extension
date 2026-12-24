@@ -16,6 +16,7 @@ import dev.brahmkshatriya.echo.common.models.User
 import dev.brahmkshatriya.echo.extension.ModelTypeHelper
 import dev.brahmkshatriya.echo.extension.endpoints.EchoEnhancedSongEndpoint
 import dev.brahmkshatriya.echo.extension.toTrack
+import dev.brahmkshatriya.echo.extension.upgradeThumbnailUrl
 import dev.toastbits.ytmkt.impl.youtubei.YoutubeiApi
 import dev.toastbits.ytmkt.model.ApiEndpoint
 import dev.toastbits.ytmkt.model.external.ThumbnailProvider
@@ -296,7 +297,7 @@ class RadioGenerator(
             id = videoId,
             title = title,
             artists = sanitizedArtists.ifEmpty { listOf(Artist(id = "", name = "Unknown")) },
-            cover = coverUrl?.toImageHolder(crop = true),
+            cover = coverUrl?.upgradeThumbnailUrl(thumbnailQuality)?.toImageHolder(crop = true),
             duration = durationMs,
             streamables = EchoEnhancedSongEndpoint.createDefaultStreamables(videoId),
             extras = mapOf("videoId" to videoId)

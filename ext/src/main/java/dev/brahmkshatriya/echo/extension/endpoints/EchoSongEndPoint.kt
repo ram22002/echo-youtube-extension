@@ -6,6 +6,7 @@ import dev.brahmkshatriya.echo.common.models.ImageHolder.Companion.toImageHolder
 import dev.brahmkshatriya.echo.common.models.Track
 import dev.brahmkshatriya.echo.extension.toAlbum
 import dev.brahmkshatriya.echo.extension.toArtist
+import dev.brahmkshatriya.echo.extension.upgradeThumbnailUrl
 import dev.toastbits.ytmkt.impl.youtubei.YoutubeiApi
 import dev.toastbits.ytmkt.model.ApiEndpoint
 import dev.toastbits.ytmkt.model.external.Thumbnail
@@ -298,7 +299,7 @@ open class EchoSongEndPoint(override val api: YoutubeiApi) : ApiEndpoint() {
 
         val thumbnails = video?.get("thumbnail")?.jsonObject?.get("thumbnails")?.jsonArray
         val coverUrl = thumbnails?.lastOrNull()?.jsonObject?.get("url")?.jsonPrimitive?.contentOrNull
-        val cover = coverUrl?.toImageHolder()
+        val cover = coverUrl?.upgradeThumbnailUrl(ThumbnailProvider.Quality.HIGH)?.toImageHolder()
 
         val album = if (!detectedAlbumTitle.isNullOrBlank() && detectedAlbumTitle != "Unknown") {
             dev.brahmkshatriya.echo.common.models.Album(

@@ -3,6 +3,7 @@ package dev.brahmkshatriya.echo.extension
 import dev.brahmkshatriya.echo.extension.rust.RustCore
 import dev.brahmkshatriya.echo.extension.streaming.redactedStreamUrl
 import dev.brahmkshatriya.echo.extension.utils.CookieParser
+import dev.toastbits.ytmkt.model.external.ThumbnailProvider
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -47,5 +48,15 @@ class RustCoreIntegrationTest {
             url.redactedStreamUrl()
         )
         assertEquals("<unparsable>", "not a url".redactedStreamUrl())
+    }
+
+    @Test
+    fun `thumbnail url upgrades when high quality is enabled via jni`() {
+        val low = "https://lh3.googleusercontent.com/abc=w120-h120-l90-rj"
+        assertEquals(
+            "https://lh3.googleusercontent.com/abc=w1200-h1200-l90-rj",
+            low.upgradeThumbnailUrl(ThumbnailProvider.Quality.HIGH)
+        )
+        assertEquals(low, low.upgradeThumbnailUrl(ThumbnailProvider.Quality.LOW))
     }
 }

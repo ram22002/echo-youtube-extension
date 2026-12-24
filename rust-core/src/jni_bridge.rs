@@ -2,7 +2,7 @@ use jni::objects::{JClass, JObjectArray, JString};
 use jni::sys::{jboolean, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
-use crate::{cookie, token_policy};
+use crate::{cookie, thumbnail, token_policy};
 
 fn get_string(env: &mut JNIEnv, input: &JString) -> Option<String> {
     if input.is_null() {
@@ -157,4 +157,16 @@ pub extern "system" fn Java_dev_brahmkshatriya_echo_extension_rust_RustCore_reda
     let raw = get_string(&mut env, &raw_url).unwrap_or_default();
     let redacted = token_policy::redacted_stream_url(&raw);
     new_jstring(&mut env, &redacted)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_brahmkshatriya_echo_extension_rust_RustCore_upgradeThumbnailUrl(
+    mut env: JNIEnv,
+    _class: JClass,
+    raw_url: JString,
+    high_quality: jboolean,
+) -> jni::sys::jstring {
+    let raw = get_string(&mut env, &raw_url).unwrap_or_default();
+    let upgraded = thumbnail::upgrade_thumbnail_url(&raw, high_quality != JNI_FALSE);
+    new_jstring(&mut env, &upgraded)
 }
