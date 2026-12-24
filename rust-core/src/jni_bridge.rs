@@ -2,7 +2,7 @@ use jni::objects::{JClass, JObjectArray, JString};
 use jni::sys::{jboolean, JNI_FALSE, JNI_TRUE};
 use jni::JNIEnv;
 
-use crate::{cookie, thumbnail, token_policy};
+use crate::{artist_utils, cookie, spoof_client, thumbnail, token_policy};
 
 fn get_string(env: &mut JNIEnv, input: &JString) -> Option<String> {
     if input.is_null() {
@@ -169,4 +169,84 @@ pub extern "system" fn Java_dev_brahmkshatriya_echo_extension_rust_RustCore_upgr
     let raw = get_string(&mut env, &raw_url).unwrap_or_default();
     let upgraded = thumbnail::upgrade_thumbnail_url(&raw, high_quality != JNI_FALSE);
     new_jstring(&mut env, &upgraded)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_brahmkshatriya_echo_extension_rust_RustCore_cleanArtistName(
+    mut env: JNIEnv,
+    _class: JClass,
+    name: JString,
+) -> jni::sys::jstring {
+    let raw = get_string(&mut env, &name).unwrap_or_default();
+    let clean = artist_utils::clean_artist_name(&raw);
+    new_jstring(&mut env, &clean)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_brahmkshatriya_echo_extension_rust_RustCore_isArtistDelimiter(
+    mut env: JNIEnv,
+    _class: JClass,
+    text: JString,
+) -> jboolean {
+    let raw = get_string(&mut env, &text).unwrap_or_default();
+    if artist_utils::is_delimiter(&raw) {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_brahmkshatriya_echo_extension_rust_RustCore_isMetadataRun(
+    mut env: JNIEnv,
+    _class: JClass,
+    text: JString,
+) -> jboolean {
+    let raw = get_string(&mut env, &text).unwrap_or_default();
+    if artist_utils::is_metadata_run(&raw) {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_brahmkshatriya_echo_extension_rust_RustCore_shouldSplitArtist(
+    mut env: JNIEnv,
+    _class: JClass,
+    name: JString,
+) -> jboolean {
+    let raw = get_string(&mut env, &name).unwrap_or_default();
+    if artist_utils::should_split_artist(&raw) {
+        JNI_TRUE
+    } else {
+        JNI_FALSE
+    }
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_brahmkshatriya_echo_extension_rust_RustCore_splitArtistNamesJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    name: JString,
+) -> jni::sys::jstring {
+    let raw = get_string(&mut env, &name).unwrap_or_default();
+    let names = artist_utils::split_artist_names(&raw);
+    let json = serde_json::to_string(&names).unwrap_or_else(|_| "[]".to_string());
+    new_jstring(&mut env, &json)
+}
+
+#[no_mangle]
+pub extern "system" fn Java_dev_brahmkshatriya_echo_extension_rust_RustCore_buildClientContextJson(
+    mut env: JNIEnv,
+    _class: JClass,
+    client_id: JString,
+    visitor_id: JString,
+) -> jni::sys::jstring {
+    let id = get_string(&mut env, &client_id).unwrap_or_default();
+    let visitor = get_string(&mut env, &visitor_id);
+    match spoof_client::build_client_context_json(&id, visitor.as_deref()) {
+        Some(json) => new_jstring(&mut env, &json),
+        None => std::ptr::null_mut(),
+    }
 }

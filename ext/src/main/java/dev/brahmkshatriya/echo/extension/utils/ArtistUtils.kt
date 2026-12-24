@@ -1,8 +1,11 @@
 package dev.brahmkshatriya.echo.extension.utils
 
 import dev.brahmkshatriya.echo.common.models.Artist
+import dev.brahmkshatriya.echo.extension.rust.RustCore
+import kotlinx.serialization.json.Json
 
 object ArtistUtils {
+    private val json = Json
     private val KNOWN_BAND_NAMES = setOf(
         "simon & garfunkel",
         "earth, wind & fire",
@@ -35,6 +38,9 @@ object ArtistUtils {
     private val ARTIST_SPLIT_REGEX = Regex("""(?i)\s*(?:,\s*&\s*|,\s*and\s*|,\s*|\s+&\s+|\s+and\s+|\s+feat\.?\s+|\s+ft\.?\s+|\s+x\s+|\s*/\s*)\s*""")
 
     fun cleanArtistName(name: String): String {
+        if (RustCore.isAvailable) {
+            return RustCore.cleanArtistName(name)
+        }
         var clean = name.trim()
         clean = clean.replace(Regex("""^(?:&|and|feat\.?|ft\.?|with|x)\s+""", RegexOption.IGNORE_CASE), "")
         clean = clean.replace(Regex("""\s+(?:&|and|feat\.?|ft\.?|with|x)$""", RegexOption.IGNORE_CASE), "")
@@ -43,6 +49,9 @@ object ArtistUtils {
     }
 
     fun isDelimiter(text: String): Boolean {
+        if (RustCore.isAvailable) {
+            return RustCore.isArtistDelimiter(text)
+        }
         val lower = text.lowercase().trim()
         return lower.isEmpty() ||
                 lower == "•" || lower == "·" || lower == "," || lower == "&" || lower == "/" || lower == "+" ||
@@ -51,6 +60,9 @@ object ArtistUtils {
     }
 
     fun isMetadataRun(text: String): Boolean {
+        if (RustCore.isAvailable) {
+            return RustCore.isMetadataRun(text)
+        }
         return text.matches(Regex("""^\d{4}$""")) ||
                 text.matches(Regex("""^\d{1,2}:\d{2}$""")) ||
                 text.endsWith("views", ignoreCase = true) ||
@@ -59,6 +71,9 @@ object ArtistUtils {
     }
 
     fun shouldSplitArtist(name: String): Boolean {
+        if (RustCore.isAvailable) {
+            return RustCore.shouldSplitArtist(name)
+        }
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return false
         if (KNOWN_BAND_NAMES.contains(trimmed.lowercase())) return false
@@ -75,6 +90,9 @@ object ArtistUtils {
     }
 
     fun splitArtistNames(name: String): List<String> {
+        if (RustCore.isAvailable) {
+            return json.decodeFromString(RustCore.splitArtistNamesJson(name))
+        }
         return name.split(ARTIST_SPLIT_REGEX)
             .map { cleanArtistName(it) }
             .filter { it.isNotBlank() && !isDelimiter(it) }

@@ -1,9 +1,13 @@
 package dev.brahmkshatriya.echo.extension
 
 import dev.brahmkshatriya.echo.extension.rust.RustCore
+import dev.brahmkshatriya.echo.extension.streaming.SpoofClient
 import dev.brahmkshatriya.echo.extension.streaming.redactedStreamUrl
+import dev.brahmkshatriya.echo.extension.utils.ArtistUtils
 import dev.brahmkshatriya.echo.extension.utils.CookieParser
 import dev.toastbits.ytmkt.model.external.ThumbnailProvider
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -58,5 +62,22 @@ class RustCoreIntegrationTest {
             low.upgradeThumbnailUrl(ThumbnailProvider.Quality.HIGH)
         )
         assertEquals(low, low.upgradeThumbnailUrl(ThumbnailProvider.Quality.LOW))
+    }
+
+    @Test
+    fun `artist utils and spoof client context round-trip through jni`() {
+        assertFalse(ArtistUtils.shouldSplitArtist("Earth, Wind & Fire"))
+        assertTrue(ArtistUtils.shouldSplitArtist("The Kid LAROI & Justin Bieber"))
+        assertEquals(
+            listOf("The Kid LAROI", "Justin Bieber"),
+            ArtistUtils.splitArtistNames("The Kid LAROI & Justin Bieber")
+        )
+        assertTrue(ArtistUtils.isMetadataRun("2024"))
+        assertTrue(ArtistUtils.isDelimiter("feat."))
+
+        val ctx = SpoofClient.VISIONOS.buildClientContext("VIS_TEST")
+        val client = ctx["client"]!!.jsonObject
+        assertEquals("VISIONOS", client["clientName"]!!.jsonPrimitive.content)
+        assertEquals("VIS_TEST", client["visitorData"]!!.jsonPrimitive.content)
     }
 }
