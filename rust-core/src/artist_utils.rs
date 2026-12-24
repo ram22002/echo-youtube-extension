@@ -1,6 +1,3 @@
-use regex::Regex;
-use std::sync::OnceLock;
-
 const KNOWN_BAND_NAMES: &[&str] = &[
     "simon & garfunkel",
     "earth, wind & fire",
@@ -30,39 +27,47 @@ const KNOWN_BAND_NAMES: &[&str] = &[
     "mumford & sons",
 ];
 
-fn split_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(
-            r"(?i-u)\s*(?:,\s*&\s*|,\s*and\s*|,\s*|\s+&\s+|\s+and\s+|\s+feat\.?\s+|\s+ft\.?\s+|\s+x\s+|\s*/\s*)\s*",
-        )
-        .expect("valid artist split regex")
-    })
+fn starts_with_ignore_ascii_case(s: &str, prefix: &str) -> bool {
+    s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix)
 }
 
-fn leading_prefix_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"(?i-u)^(?:&|and|feat\.?|ft\.?|with|x)\s+").expect("valid leading artist regex")
-    })
+fn ends_with_ignore_ascii_case(s: &str, suffix: &str) -> bool {
+    s.len() >= suffix.len() && s[s.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
 }
 
-fn trailing_suffix_regex() -> &'static Regex {
-    static RE: OnceLock<Regex> = OnceLock::new();
-    RE.get_or_init(|| {
-        Regex::new(r"(?i-u)\s+(?:&|and|feat\.?|ft\.?|with|x)$")
-            .expect("valid trailing artist regex")
-    })
+fn strip_leading_collab_prefix(s: &str) -> &str {
+    for prefix in ["&", "and", "feat.", "feat", "ft.", "ft", "with", "x"] {
+        if starts_with_ignore_ascii_case(s, prefix) {
+            let rest = &s[prefix.len()..];
+            let trimmed = rest.trim_start();
+            if trimmed.len() < rest.len() {
+                return trimmed;
+            }
+        }
+    }
+    s
+}
+
+fn strip_trailing_collab_suffix(s: &str) -> &str {
+    for suffix in ["&", "and", "feat.", "feat", "ft.", "ft", "with", "x"] {
+        if ends_with_ignore_ascii_case(s, suffix) {
+            let rest = &s[..s.len() - suffix.len()];
+            let trimmed = rest.trim_end();
+            if trimmed.len() < rest.len() {
+                return trimmed;
+            }
+        }
+    }
+    s
 }
 
 pub fn clean_artist_name(name: &str) -> String {
-    let mut clean = name.trim().to_string();
-    clean = leading_prefix_regex().replace(&clean, "").into_owned();
-    clean = trailing_suffix_regex().replace(&clean, "").into_owned();
-    let trimmed = clean
+    let clean = strip_leading_collab_prefix(name.trim());
+    let clean = strip_trailing_collab_suffix(clean);
+    clean
         .trim_matches(|c: char| matches!(c, ' ' | ',' | '&' | '/' | '•' | '·' | '-'))
-        .trim();
-    trimmed.to_string()
+        .trim()
+        .to_string()
 }
 
 pub fn is_delimiter(text: &str) -> bool {
@@ -117,12 +122,73 @@ pub fn should_split_artist(name: &str) -> bool {
         || trimmed.contains(" / ")
 }
 
+/// Matches collaboration separators at `rest`:
+/// `, &`, `, and`, `,`, ` & `, ` and `, ` feat. `, ` feat `, ` ft. `, ` ft `, ` x `, ` / `.
+fn match_separator_len(rest: &str) -> Option<usize> {
+    if let Some(after_comma) = rest.strip_prefix(',') {
+        let ws = after_comma.len() - after_comma.trim_start().len();
+        let after_ws = &after_comma[ws..];
+        if let Some(after_amp) = after_ws.strip_prefix('&') {
+            if after_amp.starts_with(char::is_whitespace) {
+                return Some(1 + ws + 1);
+            }
+        }
+        if starts_with_ignore_ascii_case(after_ws, "and")
+            && after_ws[3..].starts_with(char::is_whitespace)
+        {
+            return Some(1 + ws + 3);
+        }
+        return Some(1);
+    }
+
+    let ws_before = rest.len() - rest.trim_start().len();
+    if ws_before > 0 {
+        let after_ws = &rest[ws_before..];
+        for kw in ["&", "and", "feat.", "feat", "ft.", "ft", "x", "/"] {
+            if starts_with_ignore_ascii_case(after_ws, kw) {
+                let after_kw = &after_ws[kw.len()..];
+                if after_kw.starts_with(char::is_whitespace) {
+                    return Some(ws_before + kw.len());
+                }
+            }
+        }
+    }
+
+    None
+}
+
 pub fn split_artist_names(name: &str) -> Vec<String> {
-    split_regex()
-        .split(name)
-        .map(clean_artist_name)
-        .filter(|s| !s.trim().is_empty() && !is_delimiter(s))
-        .collect()
+    let mut parts = Vec::new();
+    let mut start = 0;
+    let mut i = 0;
+
+    while i < name.len() {
+        if let Some(sep_len) = match_separator_len(&name[i..]) {
+            let chunk = clean_artist_name(&name[start..i]);
+            if !chunk.trim().is_empty() && !is_delimiter(&chunk) {
+                parts.push(chunk);
+            }
+            i += sep_len;
+            while i < name.len() {
+                let ch = name[i..].chars().next().unwrap();
+                if ch.is_whitespace() {
+                    i += ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            start = i;
+        } else {
+            let ch = name[i..].chars().next().unwrap();
+            i += ch.len_utf8();
+        }
+    }
+
+    let tail = clean_artist_name(&name[start..]);
+    if !tail.trim().is_empty() && !is_delimiter(&tail) {
+        parts.push(tail);
+    }
+    parts
 }
 
 #[cfg(test)]
