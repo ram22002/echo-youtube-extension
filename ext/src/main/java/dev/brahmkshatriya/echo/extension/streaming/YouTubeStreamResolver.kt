@@ -955,18 +955,6 @@ class YouTubeStreamResolver(
             }
     }
 
-    /**
-     * Checks the source playback would start with. Returns `true` on timeout or any
-     * non-403 response (see [probePlayable]), so it only rejects a lane YouTube has
-     * explicitly refused.
-     */
-    private suspend fun verifyFastLane(result: ExtractionResult, timing: ResolveTiming?): Boolean {
-        val server = (result as? ExtractionResult.Success)?.media as? Streamable.Media.Server ?: return true
-        val source = server.sources.firstOrNull { it.isVideo } ?: server.sources.firstOrNull() ?: return true
-        val url = (source as? Streamable.Source.Http)?.request?.url ?: return true
-        return probePlayable(url, timing)
-    }
-
     private suspend fun fetchPlayerResponse(
         videoId: String,
         client: SpoofClient,
