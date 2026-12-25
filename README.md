@@ -9,8 +9,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/ram222-git/echo-youtube-extension/releases/latest"><img src="https://img.shields.io/github/v/release/ram222-git/echo-youtube-extension?color=red&label=Release" alt="Latest Release"></a>
-  <a href="https://github.com/ram222-git/echo-youtube-extension/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/ram222-git/echo-youtube-extension/build.yml?branch=main&label=Build" alt="Build Status"></a>
+  <a href="https://github.com/ram22002/echo-youtube-extension/releases/latest"><img src="https://img.shields.io/github/v/release/ram22002/echo-youtube-extension?color=red&label=Release" alt="Latest Release"></a>
+  <a href="https://github.com/ram22002/echo-youtube-extension/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/ram22002/echo-youtube-extension/build.yml?branch=main&label=Build" alt="Build Status"></a>
   <a href="https://github.com/brahmkshatriya/echo"><img src="https://img.shields.io/badge/Echo-Extension-blue" alt="Echo Extension"></a>
 </p>
 
@@ -38,7 +38,7 @@
 ## 📥 Installation
 
 1. Make sure you have the [Echo Music Player](https://github.com/brahmkshatriya/echo) installed.
-2. Go to the **[Latest Release](https://github.com/ram222-git/echo-youtube-extension/releases/latest)** page.
+2. Go to the **[Latest Release](https://github.com/ram22002/echo-youtube-extension/releases/latest)** page.
 3. Download the `.eapk` (or `.apk`) file.
 4. Open the downloaded file with **Echo** to install the extension.
 
@@ -71,7 +71,7 @@ To build the signed release package locally:
 
 ```bash
 # Clone the repository
-git clone https://github.com/ram222-git/echo-youtube-extension.git
+git clone https://github.com/ram22002/echo-youtube-extension.git
 cd echo-youtube-extension
 
 # Build the release APK
