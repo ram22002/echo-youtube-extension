@@ -98,8 +98,8 @@ jobs:
         uses: sgpublic/delete-release-action@master
         if: always()
         with:
-          release-drop: false
-          release-keep-count: 5
+          release-drop: true
+          release-keep-count: 3
           release-drop-tag: false
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
