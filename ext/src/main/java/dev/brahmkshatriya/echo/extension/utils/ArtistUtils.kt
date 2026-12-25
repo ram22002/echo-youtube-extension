@@ -36,6 +36,9 @@ object ArtistUtils {
     )
 
     private val ARTIST_SPLIT_REGEX = Regex("""(?i)\s*(?:,\s*&\s*|,\s*and\s*|,\s*|\s+&\s+|\s+and\s+|\s+feat\.?\s+|\s+ft\.?\s+|\s+x\s+|\s*/\s*)\s*""")
+    private val DELIMITER_ONLY_REGEX = Regex("""^[•·,&/+\s]+$""")
+    private val YEAR_REGEX = Regex("""^\d{4}$""")
+    private val DURATION_REGEX = Regex("""^\d{1,2}:\d{2}$""")
 
     fun cleanArtistName(name: String): String {
         if (RustCore.isAvailable) {
@@ -49,31 +52,22 @@ object ArtistUtils {
     }
 
     fun isDelimiter(text: String): Boolean {
-        if (RustCore.isAvailable) {
-            return RustCore.isArtistDelimiter(text)
-        }
         val lower = text.lowercase().trim()
         return lower.isEmpty() ||
                 lower == "•" || lower == "·" || lower == "," || lower == "&" || lower == "/" || lower == "+" ||
                 lower == "feat." || lower == "ft." || lower == "feat" || lower == "ft" ||
-                lower == "and" || lower == "with" || lower.matches(Regex("""^[•·,&/+\s]+$"""))
+                lower == "and" || lower == "with" || lower.matches(DELIMITER_ONLY_REGEX)
     }
 
     fun isMetadataRun(text: String): Boolean {
-        if (RustCore.isAvailable) {
-            return RustCore.isMetadataRun(text)
-        }
-        return text.matches(Regex("""^\d{4}$""")) ||
-                text.matches(Regex("""^\d{1,2}:\d{2}$""")) ||
+        return text.matches(YEAR_REGEX) ||
+                text.matches(DURATION_REGEX) ||
                 text.endsWith("views", ignoreCase = true) ||
                 text.endsWith("likes", ignoreCase = true) ||
                 text.endsWith("plays", ignoreCase = true)
     }
 
     fun shouldSplitArtist(name: String): Boolean {
-        if (RustCore.isAvailable) {
-            return RustCore.shouldSplitArtist(name)
-        }
         val trimmed = name.trim()
         if (trimmed.isEmpty()) return false
         if (KNOWN_BAND_NAMES.contains(trimmed.lowercase())) return false

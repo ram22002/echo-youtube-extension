@@ -28,11 +28,15 @@ const KNOWN_BAND_NAMES: &[&str] = &[
 ];
 
 fn starts_with_ignore_ascii_case(s: &str, prefix: &str) -> bool {
-    s.len() >= prefix.len() && s[..prefix.len()].eq_ignore_ascii_case(prefix)
+    let sb = s.as_bytes();
+    let pb = prefix.as_bytes();
+    sb.len() >= pb.len() && sb[..pb.len()].eq_ignore_ascii_case(pb)
 }
 
 fn ends_with_ignore_ascii_case(s: &str, suffix: &str) -> bool {
-    s.len() >= suffix.len() && s[s.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+    let sb = s.as_bytes();
+    let pb = suffix.as_bytes();
+    sb.len() >= pb.len() && sb[sb.len() - pb.len()..].eq_ignore_ascii_case(pb)
 }
 
 fn strip_leading_collab_prefix(s: &str) -> &str {
@@ -227,5 +231,13 @@ mod tests {
         assert!(is_metadata_run("1.2M views"));
         assert!(is_metadata_run("50K plays"));
         assert!(!is_metadata_run("Kaise Ho"));
+    }
+
+    #[test]
+    fn clean_artist_name_handles_multibyte_utf8_without_panic() {
+        assert_eq!(clean_artist_name("feat. Justin Bieber •"), "Justin Bieber");
+        assert_eq!(clean_artist_name("• Arijit Singh feat."), "Arijit Singh");
+        assert_eq!(clean_artist_name("日本語アーティスト"), "日本語アーティスト");
+        assert_eq!(clean_artist_name("•"), "");
     }
 }

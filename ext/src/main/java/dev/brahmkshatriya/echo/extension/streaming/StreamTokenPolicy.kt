@@ -11,13 +11,9 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
  * client to the extraction cascade.
  */
 internal val SpoofClient.requiresStreamToken: Boolean
-    get() = if (RustCore.isAvailable) {
-        RustCore.requiresStreamToken(clientName)
-    } else {
-        when (clientName.uppercase()) {
-            "WEB", "WEB_REMIX", "MWEB", "WEB_CREATOR" -> true
-            else -> false
-        }
+    get() = when (clientName.uppercase()) {
+        "WEB", "WEB_REMIX", "MWEB", "WEB_CREATOR" -> true
+        else -> false
     }
 
 /**
@@ -30,13 +26,9 @@ internal val SpoofClient.requiresStreamToken: Boolean
  * those lanes without it and retries with it only when a lane returns nothing.
  */
 internal val SpoofClient.requiresSignatureTimestamp: Boolean
-    get() = if (RustCore.isAvailable) {
-        RustCore.requiresSignatureTimestamp(clientName)
-    } else {
-        when (clientName.uppercase()) {
-            "WEB", "WEB_REMIX", "MWEB", "WEB_CREATOR", "WEB_EMBEDDED_PLAYER" -> true
-            else -> false
-        }
+    get() = when (clientName.uppercase()) {
+        "WEB", "WEB_REMIX", "MWEB", "WEB_CREATOR", "WEB_EMBEDDED_PLAYER" -> true
+        else -> false
     }
 
 /**
@@ -63,9 +55,6 @@ internal fun String.withPoToken(token: String?): String {
  * `null` for a blank setting so the provider can report itself as disabled.
  */
 internal fun String.normalizedPoTokenBaseUrl(): String? {
-    if (RustCore.isAvailable) {
-        return RustCore.normalizedPoTokenBaseUrl(this)
-    }
     var url = trim()
     if (url.isEmpty()) return null
     if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {

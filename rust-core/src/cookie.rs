@@ -52,12 +52,53 @@ pub fn parse_cookies(cookie: &str) -> OrderedCookies {
 
 /// Serializes ordered cookies back into a `Cookie` header string.
 pub fn serialize_cookies(cookies: &OrderedCookies) -> String {
-    cookies
+    let cap: usize = cookies
         .entries()
         .iter()
-        .map(|(k, v)| format!("{k}={v}"))
-        .collect::<Vec<_>>()
-        .join("; ")
+        .map(|(k, v)| k.len() + v.len() + 3)
+        .sum();
+    let mut out = String::with_capacity(cap);
+    for (idx, (k, v)) in cookies.entries().iter().enumerate() {
+        if idx > 0 {
+            out.push_str("; ");
+        }
+        out.push_str(k);
+        out.push('=');
+        out.push_str(v);
+    }
+    out
+}
+
+fn upsert_borrowed<'a>(entries: &mut Vec<(&'a str, &'a str)>, key: &'a str, val: &'a str) {
+    if let Some(existing) = entries.iter_mut().find(|(k, _)| *k == key) {
+        existing.1 = val;
+    } else {
+        entries.push((key, val));
+    }
+}
+
+fn find_sapisid_in_header(cookie: &str) -> Option<&str> {
+    let mut secure_3p: Option<&str> = None;
+    let mut secure_1p: Option<&str> = None;
+    let mut primary: Option<&str> = None;
+    for part in cookie.split(';') {
+        let trimmed = part.trim();
+        let Some(eq_idx) = trimmed.find('=') else {
+            continue;
+        };
+        let key = trimmed[..eq_idx].trim();
+        let val = trimmed[eq_idx + 1..].trim();
+        if val.is_empty() {
+            continue;
+        }
+        match key {
+            "SAPISID" => primary = Some(val),
+            "__Secure-3PAPISID" => secure_3p = Some(val),
+            "__Secure-1PAPISID" => secure_1p = Some(val),
+            _ => {}
+        }
+    }
+    primary.or(secure_3p).or(secure_1p)
 }
 
 /// Merges incoming `Set-Cookie` headers into an existing cookie string.
@@ -65,18 +106,39 @@ pub fn merge_cookies(existing_cookie: &str, set_cookie_headers: &[String]) -> St
     if set_cookie_headers.is_empty() {
         return existing_cookie.to_string();
     }
-    let mut map = parse_cookies(existing_cookie);
+    let mut entries: Vec<(&str, &str)> = Vec::new();
+    for part in existing_cookie.split(';') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if let Some(eq_idx) = trimmed.find('=') {
+            let key = trimmed[..eq_idx].trim();
+            let val = trimmed[eq_idx + 1..].trim();
+            upsert_borrowed(&mut entries, key, val);
+        }
+    }
     for header in set_cookie_headers {
         let cookie_part = header.split(';').next().unwrap_or("").trim();
         if let Some(eq_idx) = cookie_part.find('=') {
             let name = cookie_part[..eq_idx].trim();
             let value = cookie_part[eq_idx + 1..].trim();
             if !name.is_empty() {
-                map.insert(name.to_string(), value.to_string());
+                upsert_borrowed(&mut entries, name, value);
             }
         }
     }
-    serialize_cookies(&map)
+    let cap: usize = entries.iter().map(|(k, v)| k.len() + v.len() + 3).sum();
+    let mut out = String::with_capacity(cap);
+    for (idx, (k, v)) in entries.iter().enumerate() {
+        if idx > 0 {
+            out.push_str("; ");
+        }
+        out.push_str(k);
+        out.push('=');
+        out.push_str(v);
+    }
+    out
 }
 
 /// Extracts SAPISID (or 3P/1P fallback) from parsed cookies.
@@ -86,16 +148,19 @@ pub fn get_sapisid(cookies: &OrderedCookies) -> Option<&str> {
         .find_map(|key| cookies.get(key).filter(|v| !v.is_empty()))
 }
 
+const HEX: &[u8; 16] = b"0123456789abcdef";
+
 fn sha1_hex(input: &str) -> String {
     let mut hasher = Sha1::new();
     hasher.update(input.as_bytes());
     let digest = hasher.finalize();
-    let mut out = String::with_capacity(40);
-    for byte in digest {
-        use std::fmt::Write;
-        let _ = write!(&mut out, "{byte:02x}");
+    let mut buf = [0u8; 40];
+    for (i, &byte) in digest.iter().enumerate() {
+        buf[i * 2] = HEX[(byte >> 4) as usize];
+        buf[i * 2 + 1] = HEX[(byte & 0x0f) as usize];
     }
-    out
+    // Safe: HEX contains only ASCII hex digits.
+    unsafe { String::from_utf8_unchecked(buf.to_vec()) }
 }
 
 pub fn format_sapisid_hash(
@@ -125,16 +190,14 @@ pub fn generate_dynamic_auth_header(
     origin: &str,
     timestamp_secs: Option<u64>,
 ) -> String {
-    let map = parse_cookies(cookie);
-    match get_sapisid(&map) {
+    match find_sapisid_in_header(cookie) {
         Some(sapisid) => generate_sapisid_hash(sapisid, origin, timestamp_secs),
         None => String::new(),
     }
 }
 
 pub fn has_valid_sapisid(cookie: &str) -> bool {
-    let map = parse_cookies(cookie);
-    get_sapisid(&map).is_some()
+    find_sapisid_in_header(cookie).is_some()
 }
 
 #[cfg(test)]
