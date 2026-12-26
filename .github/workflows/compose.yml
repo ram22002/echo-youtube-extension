@@ -52,7 +52,7 @@ jobs:
         id: meta
         run: |
           SHORT_SHA=$(git rev-parse --short HEAD)
-          VER_CODE=$(git rev-list --count HEAD)
+          VER_CODE=$(($(git rev-list --count HEAD) + 200))
           EWASM_FILE=$(basename ext/build/echo/*.ewasm)
           echo "tag=compose-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
           echo "name=YouTube Music Compose (compose-${SHORT_SHA})" >> "$GITHUB_OUTPUT"

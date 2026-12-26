@@ -4,7 +4,7 @@ plugins {
 
 val gitCommitCount = providers.exec {
     commandLine("git", "rev-list", "--count", "HEAD")
-}.standardOutput.asText.map { it.trim().toIntOrNull() ?: 200 }.getOrElse(200)
+}.standardOutput.asText.map { (it.trim().toIntOrNull() ?: 0) + 200 }.getOrElse(200)
 
 echoExtensionRepo {
     packageId.set("dev.brahmkshatriya.echo.extension.youtube_music")
