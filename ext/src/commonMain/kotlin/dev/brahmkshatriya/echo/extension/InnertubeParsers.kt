@@ -53,16 +53,17 @@ internal fun JsonObject.joinedRuns(): String? {
 }
 
 internal fun JsonObject.bestThumbnailUrl(highQuality: Boolean): String? {
-    val thumbs = objOrNull("musicThumbnailRenderer")
-        ?.objOrNull("thumbnail")
-        ?.arrOrNull("thumbnails")
-        ?: objOrNull("thumbnailRenderer")
-            ?.objOrNull("musicThumbnailRenderer")
-            ?.objOrNull("thumbnail")
-            ?.arrOrNull("thumbnails")
-        ?: objOrNull("thumbnail")
-            ?.arrOrNull("thumbnails")
-        ?: arrOrNull("thumbnails")
+    fun JsonObject.extractThumbArray(): JsonArray? =
+        objOrNull("musicThumbnailRenderer")?.objOrNull("thumbnail")?.arrOrNull("thumbnails")
+            ?: objOrNull("croppedSquareThumbnailRenderer")?.objOrNull("thumbnail")?.arrOrNull("thumbnails")
+            ?: objOrNull("musicAnimatedThumbnailRenderer")?.objOrNull("backupRenderer")
+                ?.objOrNull("musicThumbnailRenderer")?.objOrNull("thumbnail")?.arrOrNull("thumbnails")
+            ?: arrOrNull("thumbnails")
+
+    val thumbs = extractThumbArray()
+        ?: objOrNull("thumbnail")?.extractThumbArray()
+        ?: objOrNull("thumbnailRenderer")?.extractThumbArray()
+        ?: objOrNull("foregroundThumbnail")?.extractThumbArray()
         ?: return null
     val chosen = if (highQuality) {
         thumbs.maxByOrNull { it.objOrNull()?.intOrNull("width") ?: 0 }
