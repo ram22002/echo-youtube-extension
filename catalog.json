@@ -6,15 +6,15 @@
       "id": "youtube_music",
       "packageId": "dev.brahmkshatriya.echo.extension.youtube_music",
       "name": "YouTube Music",
-      "version": "2.0.153",
-      "versionCode": 153,
+      "version": "2.0.155",
+      "versionCode": 155,
       "description": "YouTube Music extension for Echo Compose (multiplatform Wasm/WASI).",
       "runtime": "wasm",
       "icon": "https://music.youtube.com/img/favicon_144.png",
       "author": "ram22002",
       "category": "content",
       "tags": ["music", "youtube", "lyrics"],
-      "downloadUrl": "https://github.com/ram22002/echo-youtube-extension/releases/download/compose-f075ee6/youtube_music-2.0.153.ewasm",
+      "downloadUrl": "https://github.com/ram22002/echo-youtube-extension/releases/download/compose-9279e80/youtube_music-2.0.155.ewasm",
       "repoUrl": "https://github.com/ram22002/echo-youtube-extension",
       "updateUrl": "https://raw.githubusercontent.com/ram22002/echo-youtube-extension/compose/catalog.json"
     }
