@@ -79,8 +79,19 @@ internal fun normalizeThumbUrl(raw: String, highQuality: Boolean): String {
     if (highQuality && "googleusercontent.com" in url) {
         val eqIdx = url.lastIndexOf('=')
         if (eqIdx > url.lastIndexOf('/')) {
-            return url.substring(0, eqIdx) + "=w544-h544-l90-rj"
+            val suffix = url.substring(eqIdx + 1)
+            val currentWidth = Regex("""w(\d+)""").find(suffix)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            // Never downgrade high-res wide artist banners (e.g. w2880-h1200-p-l90-rj)
+            if (currentWidth < 1200) {
+                return url.substring(0, eqIdx) + "=w1200-h1200-l90-rj"
+            }
         }
+    }
+    if (highQuality && "i.ytimg.com/vi/" in url) {
+        return url
+            .replace("/mqdefault.jpg", "/sddefault.jpg")
+            .replace("/hqdefault.jpg", "/sddefault.jpg")
+            .replace("/default.jpg", "/sddefault.jpg")
     }
     return url
 }
@@ -779,9 +790,10 @@ internal object InnertubeParsers {
         val progressive = streaming?.arrOrNull("formats").orEmpty()
 
         // Find best audio-only stream so adaptive video-only streams can be merged with audio
-        val bestAudio = adaptive
+        val audioCandidates = adaptive
             .mapNotNull { it.objOrNull() }
             .filter { f -> f.strOrNull("url") != null && f.strOrNull("mimeType")?.startsWith("audio/") == true }
+        val bestAudio = audioCandidates
             .maxByOrNull { f -> f.intOrNull("averageBitrate") ?: f.intOrNull("bitrate") ?: 0 }
         val bestAudioUrl = bestAudio?.strOrNull("url")
         val bestAudioMime = bestAudio?.strOrNull("mimeType")?.substringBefore(';')?.trim()
@@ -836,18 +848,20 @@ internal object InnertubeParsers {
             )
         }
 
-        // HLS manifest fallback (common on iOS/visionOS clients)
-        streaming?.strOrNull("hlsManifestUrl")?.takeIf { it.isNotBlank() }?.let { hlsUrl ->
-            streamables.add(
-                Streamable(
-                    id = "hls_auto",
-                    kind = Streamable.Kind.Audio,
-                    quality = 160_000,
-                    label = "HLS Auto",
-                    mimeType = "application/x-mpegURL",
-                    extras = mapOf("url" to hlsUrl, "hls" to "true"),
-                ),
-            )
+        // HLS manifest fallback only when no direct adaptive audio stream exists
+        if (audioCandidates.isEmpty()) {
+            streaming?.strOrNull("hlsManifestUrl")?.takeIf { it.isNotBlank() }?.let { hlsUrl ->
+                streamables.add(
+                    Streamable(
+                        id = "hls_auto",
+                        kind = Streamable.Kind.Audio,
+                        quality = 160_000,
+                        label = "HLS Auto",
+                        mimeType = "application/x-mpegURL",
+                        extras = mapOf("url" to hlsUrl, "hls" to "true"),
+                    ),
+                )
+            }
         }
 
         val sorted = streamables.sortedByDescending {
@@ -942,6 +956,18 @@ internal object InnertubeParsers {
         val year = header?.objOrNull("subtitle")?.arrOrNull("runs")
             ?.mapNotNull { it.objOrNull()?.strOrNull("text")?.trim()?.toIntOrNull() }
             ?.firstOrNull { it in 1900..2100 }
+        val playPlaylistId = header?.arrOrNull("buttons")
+            ?.firstNotNullOfOrNull { el ->
+                el.objOrNull()?.objOrNull("musicPlayButtonRenderer")
+                    ?.objOrNull("playNavigationEndpoint")
+                    ?.objOrNull("watchPlaylistEndpoint")
+                    ?.strOrNull("playlistId")
+            }
+        val albumExtras = if (!playPlaylistId.isNullOrBlank()) {
+            fallback.extras + ("playlistId" to playPlaylistId)
+        } else {
+            fallback.extras
+        }
         val album = fallback.copy(
             title = title,
             subtitle = subtitle,
@@ -949,6 +975,7 @@ internal object InnertubeParsers {
             cover = cover,
             releaseDate = year?.let { PartialDate(it) } ?: fallback.releaseDate,
             actions = containerActions,
+            extras = albumExtras,
         )
         val tracks = extractTracksFromBrowse(response, highQuality, album)
         return album.copy(trackCount = tracks.size.toLong().takeIf { it > 0 }) to tracks
@@ -1009,27 +1036,32 @@ internal object InnertubeParsers {
             ?: return fallback
         val name = header.objOrNull("title")?.joinedRuns() ?: fallback.name
         val bio = header.objOrNull("description")?.joinedRuns() ?: fallback.bio
-        val cover = header.bestThumbnailUrl(highQuality)?.toImageSource() ?: fallback.cover
+        val banner = header.bestThumbnailUrl(highQuality)?.toImageSource()
+        // Keep the crisp square avatar from Search/Home/Library for the circular cover;
+        // musicImmersiveHeaderRenderer.thumbnail is a wide 2.4:1 banner (2880x1200) that zooms in inside a circle.
+        val cover = fallback.cover ?: banner
+        val background = banner ?: fallback.background
+        val playWatch = header.objOrNull("playButton")
+            ?.objOrNull("buttonRenderer")
+            ?.objOrNull("navigationEndpoint")
+            ?.objOrNull("watchEndpoint")
         val radioId = header.objOrNull("startRadioButton")
             ?.objOrNull("buttonRenderer")
             ?.objOrNull("navigationEndpoint")
             ?.objOrNull("watchPlaylistEndpoint")
             ?.strOrNull("playlistId")
-            ?: header.objOrNull("playButton")
-                ?.objOrNull("buttonRenderer")
-                ?.objOrNull("navigationEndpoint")
-                ?.objOrNull("watchEndpoint")
-                ?.strOrNull("playlistId")
-        val extras = if (!radioId.isNullOrBlank()) {
-            fallback.extras + ("radioId" to radioId)
-        } else {
-            fallback.extras
+            ?: playWatch?.strOrNull("playlistId")
+        val radioVideoId = playWatch?.strOrNull("videoId")
+        val extras = buildMap {
+            putAll(fallback.extras)
+            if (!radioId.isNullOrBlank()) put("radioId", radioId)
+            if (!radioVideoId.isNullOrBlank()) put("radioVideoId", radioVideoId)
         }
         return fallback.copy(
             name = name,
             bio = bio,
             cover = cover,
-            background = cover ?: fallback.background,
+            background = background,
             actions = artistActions,
             extras = extras,
         )

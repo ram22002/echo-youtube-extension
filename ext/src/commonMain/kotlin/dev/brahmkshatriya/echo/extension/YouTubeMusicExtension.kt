@@ -115,6 +115,13 @@ val youtubeMusic = extension {
                 likedIds.add(id.removePrefix("VL"))
             }
         }
+        runCatching {
+            val albums = api.browse(browseId = "FEmusic_liked_albums", requireAuth = true)
+            collectMediaIds(InnertubeParsers.parseFeedPage(albums, highQuality.value).items).forEach { id ->
+                likedIds.add(id)
+                likedIds.add(id.removePrefix("MPLA"))
+            }
+        }
     }
 
     suspend fun ensureFollowsHydrated() {
@@ -245,6 +252,10 @@ val youtubeMusic = extension {
                     "FEmusic_liked_playlists" -> collectMediaIds(page.items).forEach { id ->
                         likedIds.add(id)
                         likedIds.add(id.removePrefix("VL"))
+                    }
+                    "FEmusic_liked_albums" -> collectMediaIds(page.items).forEach { id ->
+                        likedIds.add(id)
+                        likedIds.add(id.removePrefix("MPLA"))
                     }
                     "FEmusic_library_corpus_track_artists" -> followedIds.addAll(collectMediaIds(page.items))
                 }
@@ -434,14 +445,17 @@ val youtubeMusic = extension {
     }
 
     // ── Playlists & Editing ──────────────────────────────────────────────────
+    fun normalizePlaylistBrowseId(rawId: String): String =
+        if (rawId.startsWith("VL") || rawId.startsWith("MPSP")) rawId else "VL$rawId"
+
     playlists {
         load { playlist ->
-            val bid = if (playlist.id.startsWith("VL")) playlist.id else "VL${playlist.id}"
+            val bid = normalizePlaylistBrowseId(playlist.id)
             val resp = api.browse(browseId = bid)
             InnertubeParsers.parsePlaylistHeaderAndTracks(resp, playlist, highQuality.value).first
         }
         tracks { playlist, cursor ->
-            val bid = if (playlist.id.startsWith("VL")) playlist.id else "VL${playlist.id}"
+            val bid = normalizePlaylistBrowseId(playlist.id)
             val resp = if (!cursor.isNullOrBlank()) {
                 api.browse(continuation = cursor)
             } else {
@@ -455,7 +469,7 @@ val youtubeMusic = extension {
                     val resp = api.browse(continuation = cursor)
                     return@page InnertubeParsers.parseFeedPage(resp, highQuality.value)
                 }
-                val bid = if (playlist.id.startsWith("VL")) playlist.id else "VL${playlist.id}"
+                val bid = normalizePlaylistBrowseId(playlist.id)
                 val initial = api.browse(browseId = bid)
                 val relatedToken = InnertubeParsers.extractPlaylistRelatedContinuation(initial)
                 if (!relatedToken.isNullOrBlank()) {
@@ -522,12 +536,23 @@ val youtubeMusic = extension {
                 is Playlist -> Radio(id = "RDAMPL${item.id.removePrefix("VL")}", title = "${item.title} Radio")
                 is Artist -> {
                     val bid = item.id.removePrefix("MPLA")
-                    val radioId = item.extras["radioId"] ?: run {
+                    val cachedRadioId = item.extras["radioId"]
+                    val cachedRadioVid = item.extras["radioVideoId"]
+                    val (radioId, radioVid) = if (!cachedRadioId.isNullOrBlank()) {
+                        cachedRadioId to cachedRadioVid
+                    } else {
                         val resp = api.browse(browseId = bid)
-                        InnertubeParsers.parseArtist(resp, item.copy(id = bid), highQuality.value)
-                            .extras["radioId"]
-                    } ?: throw EchoError.NotSupported.asException("Radio unavailable for ${item.name}")
-                    Radio(id = radioId, title = "${item.name} Radio")
+                        val loaded = InnertubeParsers.parseArtist(resp, item.copy(id = bid), highQuality.value)
+                        loaded.extras["radioId"] to loaded.extras["radioVideoId"]
+                    }
+                    if (radioId.isNullOrBlank()) {
+                        throw EchoError.NotSupported.asException("Radio unavailable for ${item.name}")
+                    }
+                    Radio(
+                        id = radioId,
+                        title = "${item.name} Radio",
+                        extras = if (!radioVid.isNullOrBlank()) mapOf("videoId" to radioVid) else emptyMap(),
+                    )
                 }
                 is Radio -> item
                 else -> throw EchoError.NotSupported.asException("Cannot start radio from ${item::class.simpleName}")
@@ -537,7 +562,10 @@ val youtubeMusic = extension {
             val resp = if (!cursor.isNullOrBlank()) {
                 api.next(continuation = cursor)
             } else {
-                api.next(playlistId = radio.id)
+                api.next(
+                    videoId = radio.extras["videoId"],
+                    playlistId = radio.id,
+                )
             }
             InnertubeParsers.parseRadioTracks(resp, highQuality.value)
         }
@@ -582,24 +610,58 @@ val youtubeMusic = extension {
     }
 
     // ── Actions ──────────────────────────────────────────────────────────────
+    suspend fun resolveAlbumPlaylistId(album: Album): String {
+        album.extras["playlistId"]?.takeIf { it.isNotBlank() }?.let { return it }
+        if (album.id.startsWith("OLAK")) return album.id
+        val resp = api.browse(browseId = album.id.removePrefix("MPLA"))
+        return InnertubeParsers.parseAlbumHeaderAndTracks(resp, album, highQuality.value)
+            .first.extras["playlistId"]
+            ?: throw EchoError.NotSupported.asException("Could not resolve album playlist ID for ${album.title}")
+    }
+
     actions {
         like {
             check { item ->
                 ensureLikesHydrated()
-                item.id in likedIds || item.id.removePrefix("VL") in likedIds
+                item.id in likedIds || item.id.removePrefix("VL") in likedIds || item.id.removePrefix("MPLA") in likedIds
             }
             set { item, liked ->
                 when (item) {
                     is Track -> api.setLike(item.id, liked)
-                    is Playlist -> api.setPlaylistLike(item.id, liked)
+                    is Playlist -> api.setPlaylistLike(item.id.removePrefix("VL"), liked)
+                    is Album -> api.setPlaylistLike(resolveAlbumPlaylistId(item), liked)
                     else -> throw EchoError.NotSupported.asException()
                 }
                 if (liked) {
                     likedIds.add(item.id)
                     if (item is Playlist) likedIds.add(item.id.removePrefix("VL"))
+                    if (item is Album) likedIds.add(item.id.removePrefix("MPLA"))
                 } else {
                     likedIds.remove(item.id)
                     if (item is Playlist) likedIds.remove(item.id.removePrefix("VL"))
+                    if (item is Album) likedIds.remove(item.id.removePrefix("MPLA"))
+                }
+            }
+        }
+        save {
+            check { item ->
+                ensureLikesHydrated()
+                item.id in likedIds || item.id.removePrefix("VL") in likedIds || item.id.removePrefix("MPLA") in likedIds
+            }
+            set { item, saved ->
+                when (item) {
+                    is Playlist -> api.setPlaylistLike(item.id.removePrefix("VL"), saved)
+                    is Album -> api.setPlaylistLike(resolveAlbumPlaylistId(item), saved)
+                    else -> throw EchoError.NotSupported.asException()
+                }
+                if (saved) {
+                    likedIds.add(item.id)
+                    if (item is Playlist) likedIds.add(item.id.removePrefix("VL"))
+                    if (item is Album) likedIds.add(item.id.removePrefix("MPLA"))
+                } else {
+                    likedIds.remove(item.id)
+                    if (item is Playlist) likedIds.remove(item.id.removePrefix("VL"))
+                    if (item is Album) likedIds.remove(item.id.removePrefix("MPLA"))
                 }
             }
         }
