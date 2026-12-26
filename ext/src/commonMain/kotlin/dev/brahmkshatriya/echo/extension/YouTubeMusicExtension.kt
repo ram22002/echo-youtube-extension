@@ -129,7 +129,10 @@ val youtubeMusic = extension {
         followsHydrated = true
         runCatching {
             val artists = api.browse(browseId = "FEmusic_library_corpus_track_artists", requireAuth = true)
-            followedIds.addAll(collectMediaIds(InnertubeParsers.parseFeedPage(artists, highQuality.value).items))
+            collectMediaIds(InnertubeParsers.parseFeedPage(artists, highQuality.value).items).forEach { id ->
+                followedIds.add(id)
+                followedIds.add(id.removePrefix("MPLA"))
+            }
         }
     }
 
@@ -679,13 +682,32 @@ val youtubeMusic = extension {
         }
         follow {
             check { item ->
+                val subId = item.extras["subId"] ?: item.id.removePrefix("MPLA")
+                val serverState = item.extras["isSubscribed"]?.toBooleanStrictOrNull()
+                if (serverState != null) {
+                    if (serverState) {
+                        followedIds.add(subId)
+                        followedIds.add(item.id.removePrefix("MPLA"))
+                    } else {
+                        followedIds.remove(subId)
+                        followedIds.remove(item.id.removePrefix("MPLA"))
+                    }
+                    return@check serverState
+                }
                 ensureFollowsHydrated()
-                item.id in followedIds
+                subId in followedIds || item.id.removePrefix("MPLA") in followedIds
             }
             set { item, following ->
                 if (item is Artist) {
-                    api.setSubscribe(item.id, following)
-                    if (following) followedIds.add(item.id) else followedIds.remove(item.id)
+                    val subId = item.extras["subId"] ?: item.id.removePrefix("MPLA")
+                    api.setSubscribe(subId, following)
+                    if (following) {
+                        followedIds.add(subId)
+                        followedIds.add(item.id.removePrefix("MPLA"))
+                    } else {
+                        followedIds.remove(subId)
+                        followedIds.remove(item.id.removePrefix("MPLA"))
+                    }
                 } else {
                     throw EchoError.NotSupported.asException()
                 }

@@ -1061,10 +1061,15 @@ internal object InnertubeParsers {
             ?.strOrNull("playlistId")
             ?: playWatch?.strOrNull("playlistId")
         val radioVideoId = playWatch?.strOrNull("videoId")
+        val subBtn = header.objOrNull("subscriptionButton")?.objOrNull("subscribeButtonRenderer")
+        val subChannelId = subBtn?.strOrNull("channelId")
+        val isSubscribed = subBtn?.strOrNull("subscribed")?.toBooleanStrictOrNull()
         val extras = buildMap {
             putAll(fallback.extras)
             if (!radioId.isNullOrBlank()) put("radioId", radioId)
             if (!radioVideoId.isNullOrBlank()) put("radioVideoId", radioVideoId)
+            if (!subChannelId.isNullOrBlank()) put("subId", subChannelId)
+            if (isSubscribed != null) put("isSubscribed", isSubscribed.toString())
         }
         return fallback.copy(
             name = name,
