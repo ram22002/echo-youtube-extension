@@ -153,9 +153,56 @@ internal object InnertubeParsers {
         Tab("albums", "Albums", mapOf("browseId" to "FEmusic_liked_albums")),
         Tab("artists", "Artists", mapOf("browseId" to "FEmusic_library_corpus_track_artists")),
         Tab("subscriptions", "Subscriptions", mapOf("browseId" to "FEmusic_library_corpus_artists")),
+        Tab("channels", "Channels", mapOf("browseId" to "FEchannels")),
         Tab("podcasts", "Podcasts", mapOf("browseId" to "FEmusic_library_non_music_audio_list")),
         Tab("history", "History", mapOf("browseId" to "FEmusic_history")),
     )
+
+    fun parseChannelsPage(response: JsonObject, highQuality: Boolean): FeedPage<StandardFeedItem> {
+        val artists = mutableListOf<Artist>()
+        val seen = mutableSetOf<String>()
+        var nextCursor: String? = null
+
+        fun walk(el: JsonElement?) {
+            when (el) {
+                is JsonObject -> {
+                    val ch = el.objOrNull("channelRenderer") ?: el.objOrNull("gridChannelRenderer")
+                    if (ch != null) {
+                        val id = ch.strOrNull("channelId")
+                        val name = ch.objOrNull("title")?.let { it.strOrNull("simpleText") ?: it.joinedRuns() }
+                        if (!id.isNullOrBlank() && !name.isNullOrBlank() && seen.add(id)) {
+                            val sub = ch.objOrNull("subscriberCountText")
+                                ?.let { it.strOrNull("simpleText") ?: it.joinedRuns() }
+                            val cover = ch.bestThumbnailUrl(highQuality, maxSize = 544)?.toImageSource()
+                            artists.add(
+                                Artist(
+                                    id = id,
+                                    name = name,
+                                    subtitle = sub,
+                                    cover = cover,
+                                    actions = artistActions,
+                                    extras = mapOf("subId" to id, "isSubscribed" to "true"),
+                                ),
+                            )
+                        }
+                    }
+                    if (nextCursor == null) {
+                        el.objOrNull("continuationItemRenderer")
+                            ?.objOrNull("continuationEndpoint")
+                            ?.objOrNull("continuationCommand")
+                            ?.strOrNull("token")
+                            ?.let { nextCursor = it }
+                    }
+                    el.values.forEach(::walk)
+                }
+                is JsonArray -> el.forEach(::walk)
+                else -> {}
+            }
+        }
+        walk(response)
+        val items = artists.map { StandardFeedItem.Media(it) }
+        return items.toFeedPage(nextCursor = nextCursor)
+    }
 
     fun parseQuickSearch(response: JsonObject): List<QuickSearchItem> {
         val out = mutableListOf<QuickSearchItem>()
@@ -556,9 +603,13 @@ internal object InnertubeParsers {
             ?.arrOrNull("runs")?.firstOrNull()?.objOrNull()
             ?.objOrNull("navigationEndpoint")?.objOrNull("browseEndpoint")
             ?.strOrNull("browseId")
-        val showAlbum = if (!showBrowseId.isNullOrBlank() && !showTitle.isNullOrBlank()) {
+        val isPodcastShowId = showBrowseId?.startsWith("MPSP") == true
+        val showAlbum = if (!showBrowseId.isNullOrBlank() && !showTitle.isNullOrBlank() && !isPodcastShowId) {
             Album(id = showBrowseId, title = showTitle)
         } else null
+        val showArtists = if (!showTitle.isNullOrBlank() && !nonArtistSubtitleTokens.matches(showTitle)) {
+            listOf(Artist(id = showBrowseId ?: showTitle, name = showTitle))
+        } else emptyList()
 
         if (!videoId.isNullOrBlank()) {
             return Track(
@@ -568,6 +619,7 @@ internal object InnertubeParsers {
                 subtitle = subtitle,
                 description = description,
                 cover = cover,
+                artists = showArtists,
                 album = showAlbum,
                 actions = trackActions,
             )
@@ -583,7 +635,7 @@ internal object InnertubeParsers {
     )
 
     private val nonArtistSubtitleTokens = Regex(
-        """(?i)^\s*(song|video|album|playlist|single|ep|podcast|episode|\d+(\.\d+)?[kmb]?\s*(plays?|views?|monthly\s+audience|subscribers?)|\d{1,2}:\d{2}(:\d{2})?|\d{4})\s*$""",
+        """(?i)^\s*(song|video|album|playlist|single|ep|podcast|podcasts|episode|episodes|live|explicit|\d+(\.\d+)?[kmb]?\s*(plays?|views?|monthly\s+audience|subscribers?|episodes?)|\d{1,2}:\d{2}(:\d{2})?|\d{4}|(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*\s+\d{1,2}(,\s*\d{4})?|\d{1,2}\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|sept|oct|nov|dec)[a-z]*(\s+\d{4})?|\d+\s+(sec|second|min|minute|hr|hour|day|week|month|year)s?\s+ago|today|yesterday|(\d+\s*(hr|h)\s*)?\d+\s*(min|m|sec|s))\s*$""",
     )
 
     private fun parseSubtitleMeta(runs: JsonArray?, subtitle: String? = null): SubtitleMeta {
@@ -1008,13 +1060,21 @@ internal object InnertubeParsers {
         val subtitle = header?.objOrNull("subtitle")?.joinedRuns() ?: fallback.subtitle
         val cover = header?.bestThumbnailUrl(highQuality, maxSize = 1200)?.toImageSource()
             ?: fallback.cover?.upscale(highQuality, 1200)
+        val strapRun = header?.objOrNull("straplineTextOne")?.arrOrNull("runs")?.firstOrNull()?.objOrNull()
+        val strapName = strapRun?.strOrNull("text")?.trim()?.takeIf { it.isNotEmpty() }
+        val strapId = strapRun?.objOrNull("navigationEndpoint")?.objOrNull("browseEndpoint")?.strOrNull("browseId")
+        val headerAuthor = strapName?.let { Artist(id = strapId ?: it, name = it) }
         val playlist = fallback.copy(
             title = title,
             subtitle = subtitle,
             cover = cover,
             actions = containerActions,
         )
-        val tracks = extractTracksFromBrowse(response, highQuality, null)
+        val tracks = extractTracksFromBrowse(response, highQuality, null).map { track ->
+            if (track.type == Track.Type.Podcast && track.artists.isEmpty() && headerAuthor != null) {
+                track.copy(artists = listOf(headerAuthor))
+            } else track
+        }
         val cont = response.objOrNull("contents")
             ?.objOrNull("twoColumnBrowseResultsRenderer")
             ?.objOrNull("secondaryContents")

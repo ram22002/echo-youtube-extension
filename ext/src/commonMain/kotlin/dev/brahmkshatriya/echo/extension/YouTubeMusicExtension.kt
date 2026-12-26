@@ -136,6 +136,14 @@ val youtubeMusic = extension {
                 savedContainerIds.add(id.removePrefix("MPLA"))
             }
         }
+        runCatching {
+            val podcasts = api.browse(browseId = "FEmusic_library_non_music_audio_list", requireAuth = true)
+            collectMediaIds(InnertubeParsers.parseFeedPage(podcasts, highQuality.value).items).forEach { id ->
+                savedContainerIds.add(id)
+                savedContainerIds.add(id.removePrefix("VL"))
+                savedContainerIds.add(id.removePrefix("MPSP"))
+            }
+        }
     }
 
     suspend fun ensureFollowsHydrated() {
@@ -254,6 +262,21 @@ val youtubeMusic = extension {
             tabs(*InnertubeParsers.parseLibraryTabs().toTypedArray())
             page { tab, cursor ->
                 val browseId = tab?.extras?.get("browseId") ?: "FEmusic_liked_playlists"
+                if (browseId == "FEchannels") {
+                    val resp = api.postYtm(
+                        endpoint = "browse",
+                        body = buildJsonObject {
+                            if (cursor.isNullOrBlank()) put("browseId", "FEchannels")
+                        },
+                        continuation = cursor,
+                        requireAuth = true,
+                        useWebContext = SpoofClient.WEB_CREATOR,
+                        apiBase = YT_API_BASE,
+                    )
+                    val chPage = InnertubeParsers.parseChannelsPage(resp, highQuality.value)
+                    followedIds.addAll(collectMediaIds(chPage.items))
+                    return@page chPage
+                }
                 val resp = if (!cursor.isNullOrBlank()) {
                     api.browse(continuation = cursor, requireAuth = true)
                 } else {
@@ -273,6 +296,11 @@ val youtubeMusic = extension {
                     "FEmusic_liked_albums" -> collectMediaIds(page.items).forEach { id ->
                         savedContainerIds.add(id)
                         savedContainerIds.add(id.removePrefix("MPLA"))
+                    }
+                    "FEmusic_library_non_music_audio_list" -> collectMediaIds(page.items).forEach { id ->
+                        savedContainerIds.add(id)
+                        savedContainerIds.add(id.removePrefix("VL"))
+                        savedContainerIds.add(id.removePrefix("MPSP"))
                     }
                     "FEmusic_library_corpus_track_artists",
                     "FEmusic_library_corpus_artists",
@@ -633,22 +661,89 @@ val youtubeMusic = extension {
     }
 
     // ── Artists ──────────────────────────────────────────────────────────────
+    suspend fun resolveArtistBrowseId(artist: Artist): String {
+        val raw = artist.id.removePrefix("MPLA").trim()
+        if (raw.startsWith("UC") || raw.startsWith("MPSP") || raw.startsWith("VL") || raw.startsWith("PL")) {
+            return raw
+        }
+        val query = artist.name.ifBlank { raw }
+        if (query.isBlank()) return raw
+        val searchResp = runCatching { api.search(query = query) }.getOrNull() ?: return raw
+        val items = InnertubeParsers.parseFeedPage(searchResp, highQuality.value).items
+        for (item in items) {
+            val candidates = when (item) {
+                is StandardFeedItem.Media -> listOf(item.item)
+                is StandardFeedItem.Section -> item.items
+                else -> emptyList()
+            }
+            for (c in candidates) {
+                when (c) {
+                    is Artist -> if (c.id.startsWith("UC")) return c.id
+                    is Playlist -> if (c.id.startsWith("MPSP")) return c.id
+                    else -> {}
+                }
+            }
+        }
+        return raw
+    }
+
     artists {
         load { artist ->
-            val bid = artist.id.removePrefix("MPLA")
+            val bid = resolveArtistBrowseId(artist)
+            if (!bid.startsWith("UC") && !bid.startsWith("MPSP") && !bid.startsWith("VL") && !bid.startsWith("PL")) {
+                return@load artist
+            }
             val resp = api.browse(browseId = bid)
-            InnertubeParsers.parseArtist(resp, artist.copy(id = bid), highQuality.value).also { loaded ->
-                cacheArtistCover(loaded.id, loaded.name, loaded.cover)
+            if (bid.startsWith("MPSP") || bid.startsWith("VL") || bid.startsWith("PL")) {
+                val (show, _) = InnertubeParsers.parsePlaylistHeaderAndTracks(
+                    resp,
+                    Playlist(id = bid, title = artist.name),
+                    highQuality.value,
+                )
+                artist.copy(
+                    id = bid,
+                    name = show.title,
+                    bio = show.description ?: artist.bio,
+                    cover = show.cover ?: artist.cover,
+                    background = show.cover ?: artist.background,
+                )
+            } else {
+                InnertubeParsers.parseArtist(resp, artist.copy(id = bid), highQuality.value).also { loaded ->
+                    cacheArtistCover(loaded.id, loaded.name, loaded.cover)
+                }
             }
         }
         feed { artist ->
             page { _, cursor ->
-                val resp = if (!cursor.isNullOrBlank()) {
-                    api.browse(continuation = cursor)
-                } else {
-                    api.browse(browseId = artist.id.removePrefix("MPLA"))
+                if (!cursor.isNullOrBlank()) {
+                    val resp = api.browse(continuation = cursor)
+                    return@page InnertubeParsers.parseFeedPage(resp, highQuality.value)
                 }
-                InnertubeParsers.parseFeedPage(resp, highQuality.value)
+                val bid = resolveArtistBrowseId(artist)
+                if (!bid.startsWith("UC") && !bid.startsWith("MPSP") && !bid.startsWith("VL") && !bid.startsWith("PL")) {
+                    return@page emptyList<StandardFeedItem>().toFeedPage()
+                }
+                val resp = api.browse(browseId = bid)
+                if (bid.startsWith("MPSP") || bid.startsWith("VL") || bid.startsWith("PL")) {
+                    val (show, episodes) = InnertubeParsers.parsePlaylistHeaderAndTracks(
+                        resp,
+                        Playlist(id = bid, title = artist.name),
+                        highQuality.value,
+                    )
+                    if (episodes.items.isNotEmpty()) {
+                        listOf(
+                            StandardFeedItem.TrackList(
+                                id = "episodes_$bid",
+                                title = show.title,
+                                tracks = episodes.items,
+                            ),
+                        ).toFeedPage(nextCursor = episodes.nextCursor)
+                    } else {
+                        InnertubeParsers.parseFeedPage(resp, highQuality.value)
+                    }
+                } else {
+                    InnertubeParsers.parseFeedPage(resp, highQuality.value)
+                }
             }
         }
     }
@@ -834,7 +929,9 @@ val youtubeMusic = extension {
                 ensureLikesHydrated()
                 when (item) {
                     is Track -> item.id in likedTrackIds
-                    is Playlist -> item.id in savedContainerIds || item.id.removePrefix("VL") in savedContainerIds
+                    is Playlist -> item.id in savedContainerIds ||
+                        item.id.removePrefix("VL") in savedContainerIds ||
+                        item.id.removePrefix("MPSP") in savedContainerIds
                     is Album -> item.id in savedContainerIds || item.id.removePrefix("MPLA") in savedContainerIds
                     else -> false
                 }
@@ -846,13 +943,15 @@ val youtubeMusic = extension {
                         if (liked) likedTrackIds.add(item.id) else likedTrackIds.remove(item.id)
                     }
                     is Playlist -> {
-                        api.setPlaylistLike(item.id.removePrefix("VL"), liked)
+                        api.setPlaylistLike(item.id.removePrefix("VL").removePrefix("MPSP"), liked)
                         if (liked) {
                             savedContainerIds.add(item.id)
                             savedContainerIds.add(item.id.removePrefix("VL"))
+                            savedContainerIds.add(item.id.removePrefix("MPSP"))
                         } else {
                             savedContainerIds.remove(item.id)
                             savedContainerIds.remove(item.id.removePrefix("VL"))
+                            savedContainerIds.remove(item.id.removePrefix("MPSP"))
                         }
                     }
                     is Album -> {
@@ -873,7 +972,9 @@ val youtubeMusic = extension {
             check { item ->
                 ensureLikesHydrated()
                 when (item) {
-                    is Playlist -> item.id in savedContainerIds || item.id.removePrefix("VL") in savedContainerIds
+                    is Playlist -> item.id in savedContainerIds ||
+                        item.id.removePrefix("VL") in savedContainerIds ||
+                        item.id.removePrefix("MPSP") in savedContainerIds
                     is Album -> item.id in savedContainerIds || item.id.removePrefix("MPLA") in savedContainerIds
                     else -> false
                 }
@@ -881,13 +982,15 @@ val youtubeMusic = extension {
             set { item, saved ->
                 when (item) {
                     is Playlist -> {
-                        api.setPlaylistLike(item.id.removePrefix("VL"), saved)
+                        api.setPlaylistLike(item.id.removePrefix("VL").removePrefix("MPSP"), saved)
                         if (saved) {
                             savedContainerIds.add(item.id)
                             savedContainerIds.add(item.id.removePrefix("VL"))
+                            savedContainerIds.add(item.id.removePrefix("MPSP"))
                         } else {
                             savedContainerIds.remove(item.id)
                             savedContainerIds.remove(item.id.removePrefix("VL"))
+                            savedContainerIds.remove(item.id.removePrefix("MPSP"))
                         }
                     }
                     is Album -> {

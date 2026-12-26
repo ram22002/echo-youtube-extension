@@ -84,6 +84,7 @@ internal class InnertubeClient(
         continuation: String? = null,
         requireAuth: Boolean = false,
         useWebContext: SpoofClient = SpoofClient.WEB_REMIX,
+        apiBase: String = YTM_API_BASE,
     ): JsonObject {
         val cookie = getCookie()
         if (requireAuth && (cookie == null || !CookieParser.hasValidSapisid(cookie))) {
@@ -97,7 +98,7 @@ internal class InnertubeClient(
             }
         }
         val url = buildString {
-            append(YTM_API_BASE)
+            append(apiBase)
             append('/')
             append(endpoint)
             append("?prettyPrint=false")
