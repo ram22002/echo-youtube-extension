@@ -417,15 +417,16 @@ val youtubeMusic = extension {
     // ── Artists ──────────────────────────────────────────────────────────────
     artists {
         load { artist ->
-            val resp = api.browse(browseId = artist.id)
-            InnertubeParsers.parseArtist(resp, artist, highQuality.value)
+            val bid = artist.id.removePrefix("MPLA")
+            val resp = api.browse(browseId = bid)
+            InnertubeParsers.parseArtist(resp, artist.copy(id = bid), highQuality.value)
         }
         feed { artist ->
             page { _, cursor ->
                 val resp = if (!cursor.isNullOrBlank()) {
                     api.browse(continuation = cursor)
                 } else {
-                    api.browse(browseId = artist.id)
+                    api.browse(browseId = artist.id.removePrefix("MPLA"))
                 }
                 InnertubeParsers.parseFeedPage(resp, highQuality.value)
             }
@@ -450,13 +451,19 @@ val youtubeMusic = extension {
         }
         feed { playlist ->
             page { _, cursor ->
-                val bid = if (playlist.id.startsWith("VL")) playlist.id else "VL${playlist.id}"
-                val resp = if (!cursor.isNullOrBlank()) {
-                    api.browse(continuation = cursor)
-                } else {
-                    api.browse(browseId = bid)
+                if (!cursor.isNullOrBlank()) {
+                    val resp = api.browse(continuation = cursor)
+                    return@page InnertubeParsers.parseFeedPage(resp, highQuality.value)
                 }
-                InnertubeParsers.parseFeedPage(resp, highQuality.value)
+                val bid = if (playlist.id.startsWith("VL")) playlist.id else "VL${playlist.id}"
+                val initial = api.browse(browseId = bid)
+                val relatedToken = InnertubeParsers.extractPlaylistRelatedContinuation(initial)
+                if (!relatedToken.isNullOrBlank()) {
+                    val contResp = api.browse(continuation = relatedToken)
+                    InnertubeParsers.parseFeedPage(contResp, highQuality.value)
+                } else {
+                    InnertubeParsers.parseFeedPage(initial, highQuality.value)
+                }
             }
         }
         editing {
@@ -513,7 +520,15 @@ val youtubeMusic = extension {
                 is Track -> Radio(id = "RDAMVM${item.id}", title = "${item.title} Radio")
                 is Album -> Radio(id = "RDAMPL${item.id}", title = "${item.title} Radio")
                 is Playlist -> Radio(id = "RDAMPL${item.id.removePrefix("VL")}", title = "${item.title} Radio")
-                is Artist -> Radio(id = "RDAT${item.id}", title = "${item.name} Radio")
+                is Artist -> {
+                    val bid = item.id.removePrefix("MPLA")
+                    val radioId = item.extras["radioId"] ?: run {
+                        val resp = api.browse(browseId = bid)
+                        InnertubeParsers.parseArtist(resp, item.copy(id = bid), highQuality.value)
+                            .extras["radioId"]
+                    } ?: throw EchoError.NotSupported.asException("Radio unavailable for ${item.name}")
+                    Radio(id = radioId, title = "${item.name} Radio")
+                }
                 is Radio -> item
                 else -> throw EchoError.NotSupported.asException("Cannot start radio from ${item::class.simpleName}")
             }

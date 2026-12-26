@@ -730,16 +730,16 @@ internal object InnertubeParsers {
             ?.objOrNull("browseEndpointContextMusicConfig")
             ?.strOrNull("pageType")
         return when (pageType) {
-            "MUSIC_PAGE_TYPE_ALBUM" -> Album(
-                id = bid,
+            "MUSIC_PAGE_TYPE_ALBUM", "MUSIC_PAGE_TYPE_LIBRARY_ALBUM" -> Album(
+                id = bid.removePrefix("MPLA"),
                 title = title,
                 subtitle = subtitle,
                 cover = cover,
                 isExplicit = isExplicit,
                 actions = containerActions,
             )
-            "MUSIC_PAGE_TYPE_ARTIST", "MUSIC_PAGE_TYPE_USER_CHANNEL" -> Artist(
-                id = bid,
+            "MUSIC_PAGE_TYPE_ARTIST", "MUSIC_PAGE_TYPE_USER_CHANNEL", "MUSIC_PAGE_TYPE_LIBRARY_ARTIST" -> Artist(
+                id = bid.removePrefix("MPLA"),
                 name = title,
                 subtitle = subtitle,
                 cover = cover,
@@ -755,6 +755,7 @@ internal object InnertubeParsers {
             else -> when {
                 bid.startsWith("MPREb_") -> Album(id = bid, title = title, subtitle = subtitle, cover = cover, actions = containerActions)
                 bid.startsWith("UC") -> Artist(id = bid, name = title, subtitle = subtitle, cover = cover, actions = artistActions)
+                bid.startsWith("MPLAUC") -> Artist(id = bid.removePrefix("MPLA"), name = title, subtitle = subtitle, cover = cover, actions = artistActions)
                 bid.startsWith("VL") || bid.startsWith("PL") || bid.startsWith("OLAK") || bid.startsWith("MPSP") ->
                     Playlist(id = bid, title = title, subtitle = subtitle, cover = cover, actions = containerActions)
                 else -> null
@@ -989,6 +990,15 @@ internal object InnertubeParsers {
         return playlist to tracks.toFeedPage(nextCursor = cont)
     }
 
+    fun extractPlaylistRelatedContinuation(response: JsonObject): String? {
+        val sec = response.objOrNull("contents")
+            ?.objOrNull("twoColumnBrowseResultsRenderer")
+            ?.objOrNull("secondaryContents")
+            ?.objOrNull("sectionListRenderer")
+            ?: return null
+        return extractContinuation(sec)
+    }
+
     fun parseArtist(
         response: JsonObject,
         fallback: Artist,
@@ -1000,12 +1010,28 @@ internal object InnertubeParsers {
         val name = header.objOrNull("title")?.joinedRuns() ?: fallback.name
         val bio = header.objOrNull("description")?.joinedRuns() ?: fallback.bio
         val cover = header.bestThumbnailUrl(highQuality)?.toImageSource() ?: fallback.cover
+        val radioId = header.objOrNull("startRadioButton")
+            ?.objOrNull("buttonRenderer")
+            ?.objOrNull("navigationEndpoint")
+            ?.objOrNull("watchPlaylistEndpoint")
+            ?.strOrNull("playlistId")
+            ?: header.objOrNull("playButton")
+                ?.objOrNull("buttonRenderer")
+                ?.objOrNull("navigationEndpoint")
+                ?.objOrNull("watchEndpoint")
+                ?.strOrNull("playlistId")
+        val extras = if (!radioId.isNullOrBlank()) {
+            fallback.extras + ("radioId" to radioId)
+        } else {
+            fallback.extras
+        }
         return fallback.copy(
             name = name,
             bio = bio,
             cover = cover,
             background = cover ?: fallback.background,
             actions = artistActions,
+            extras = extras,
         )
     }
 
