@@ -20,10 +20,13 @@ import dev.brahmkshatriya.echo.models.asException
 import dev.brahmkshatriya.echo.models.toFeedPage
 import dev.brahmkshatriya.echo.models.toImageSource
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -363,6 +366,94 @@ val youtubeMusic = extension {
     val trackCache = LinkedHashMap<String, Pair<Track, Long>>()
     val inFlightTrackLocks = mutableMapOf<String, Mutex>()
 
+    val artistCoverCacheMaxEntries = 256
+    val artistCoverCache = LinkedHashMap<String, dev.brahmkshatriya.echo.models.ImageSource>()
+
+    fun cacheArtistCover(id: String?, name: String?, cover: dev.brahmkshatriya.echo.models.ImageSource?) {
+        if (cover == null) return
+        fun put(key: String) {
+            if (artistCoverCache.size >= artistCoverCacheMaxEntries && key !in artistCoverCache) {
+                artistCoverCache.remove(artistCoverCache.keys.first())
+            }
+            artistCoverCache[key] = cover
+        }
+        val cleanId = id?.removePrefix("MPLA")?.takeIf { it.startsWith("UC") }
+        if (cleanId != null) put(cleanId)
+        val cleanName = name?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
+        if (cleanName != null) put("name:$cleanName")
+    }
+
+    fun cachedArtistCover(artist: Artist): dev.brahmkshatriya.echo.models.ImageSource? {
+        val cleanId = artist.id.removePrefix("MPLA").takeIf { it.startsWith("UC") }
+        if (cleanId != null) artistCoverCache[cleanId]?.let { return it }
+        val cleanName = artist.name.trim().lowercase().takeIf { it.isNotBlank() }
+        if (cleanName != null) artistCoverCache["name:$cleanName"]?.let { return it }
+        return null
+    }
+
+    suspend fun enrichArtistCovers(artists: List<Artist>): List<Artist> {
+        if (artists.isEmpty()) return artists
+        val artistSearchParams = "EgWKAQIgAWoMEAMQBBAJEAoQBRAREBA="
+        val needsFetch = artists.any {
+            it.cover == null && cachedArtistCover(it) == null &&
+                (it.id.removePrefix("MPLA").startsWith("UC") || it.name.isNotBlank())
+        }
+        if (!needsFetch) {
+            return artists.map { artist ->
+                if (artist.cover != null) {
+                    cacheArtistCover(artist.id, artist.name, artist.cover)
+                    artist
+                } else {
+                    cachedArtistCover(artist)?.let { artist.copy(cover = it) } ?: artist
+                }
+            }
+        }
+        return coroutineScope {
+            artists.map { artist ->
+                async {
+                    if (artist.cover != null) {
+                        cacheArtistCover(artist.id, artist.name, artist.cover)
+                        return@async artist
+                    }
+                    cachedArtistCover(artist)?.let { return@async artist.copy(cover = it) }
+                    val bid = artist.id.removePrefix("MPLA")
+                    val resolved = if (bid.startsWith("UC")) {
+                        val fetched = runCatching {
+                            val resp = api.browse(browseId = bid)
+                            InnertubeParsers.parseArtist(resp, artist.copy(id = bid), highQuality.value).cover
+                        }.getOrNull()
+                        fetched?.let { artist.copy(cover = it) }
+                    } else if (artist.name.isNotBlank()) {
+                        runCatching {
+                            val resp = api.search(query = artist.name, params = artistSearchParams)
+                            val items = InnertubeParsers.parseFeedPage(resp, highQuality.value).items
+                            val match = items.asSequence()
+                                .mapNotNull { (it as? StandardFeedItem.Media)?.item as? Artist }
+                                .firstOrNull { it.cover != null && it.name.equals(artist.name, ignoreCase = true) }
+                                ?: items.asSequence()
+                                    .mapNotNull { (it as? StandardFeedItem.Media)?.item as? Artist }
+                                    .firstOrNull { it.cover != null && it.id.startsWith("UC") }
+                            match?.let {
+                                artist.copy(
+                                    id = it.id.ifBlank { artist.id },
+                                    cover = it.cover,
+                                )
+                            }
+                        }.getOrNull()
+                    } else {
+                        null
+                    }
+                    if (resolved?.cover != null) {
+                        cacheArtistCover(resolved.id, resolved.name, resolved.cover)
+                        resolved
+                    } else {
+                        artist
+                    }
+                }
+            }.awaitAll()
+        }
+    }
+
     fun getCachedTrack(cacheKey: String, nowMs: Long): Track? {
         val entry = trackCache[cacheKey] ?: return null
         val (cached, expiresAt) = entry
@@ -398,9 +489,26 @@ val youtubeMusic = extension {
 
                     val clients = clientOrder()
                     var lastError: Throwable? = null
+                    suspend fun finalizeTrack(loaded: Track): Track {
+                        val enrichedArtists = withTimeoutOrNull(2_000L) {
+                            enrichArtistCovers(loaded.artists)
+                        } ?: loaded.artists.map { artist ->
+                            artist.cover?.let { artist } ?: cachedArtistCover(artist)?.let { artist.copy(cover = it) } ?: artist
+                        }
+                        val finalTrack = if (enrichedArtists != loaded.artists) {
+                            loaded.copy(artists = enrichedArtists)
+                        } else {
+                            loaded
+                        }
+                        putCachedTrack(cacheKey, finalTrack, nowMs)
+                        return finalTrack
+                    }
                     val remaining = if (spoofClientSetting.value == "auto" && clients.size >= 2) {
                         val fastLanes = listOf(SpoofClient.VISIONOS, SpoofClient.ANDROID_VR)
-                        val raced = coroutineScope {
+                        val (raced, prefetchedArtists) = coroutineScope {
+                            val artistsJob = async {
+                                withTimeoutOrNull(2_000L) { enrichArtistCovers(partial.artists) }
+                            }
                             val winner = CompletableDeferred<Track>()
                             val done = CompletableDeferred<Unit>()
                             var pending = fastLanes.size
@@ -428,11 +536,16 @@ val youtubeMusic = extension {
                             }
                             done.await()
                             jobs.forEach { it.cancel() }
-                            if (winner.isCompleted) winner.await() else null
+                            val winnerTrack = if (winner.isCompleted) winner.await() else null
+                            winnerTrack to artistsJob.await()
                         }
                         if (raced != null) {
-                            putCachedTrack(cacheKey, raced, nowMs)
-                            return@withLock raced
+                            val withArtists = if (!prefetchedArtists.isNullOrEmpty() && raced.artists.map { it.id } == prefetchedArtists.map { it.id }) {
+                                raced.copy(artists = prefetchedArtists)
+                            } else {
+                                raced
+                            }
+                            return@withLock finalizeTrack(withArtists)
                         }
                         clients.filterNot { it in fastLanes }
                     } else {
@@ -450,8 +563,7 @@ val youtubeMusic = extension {
                             enableVideo = enableVideo.value,
                         )
                         if (loaded.streamables.isNotEmpty()) {
-                            putCachedTrack(cacheKey, loaded, nowMs)
-                            return@withLock loaded
+                            return@withLock finalizeTrack(loaded)
                         }
                     }
                     if (lastError != null) {
@@ -514,7 +626,9 @@ val youtubeMusic = extension {
         load { artist ->
             val bid = artist.id.removePrefix("MPLA")
             val resp = api.browse(browseId = bid)
-            InnertubeParsers.parseArtist(resp, artist.copy(id = bid), highQuality.value)
+            InnertubeParsers.parseArtist(resp, artist.copy(id = bid), highQuality.value).also { loaded ->
+                cacheArtistCover(loaded.id, loaded.name, loaded.cover)
+            }
         }
         feed { artist ->
             page { _, cursor ->
