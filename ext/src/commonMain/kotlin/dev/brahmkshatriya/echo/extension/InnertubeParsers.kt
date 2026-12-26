@@ -1,0 +1,869 @@
+package dev.brahmkshatriya.echo.extension
+
+import dev.brahmkshatriya.echo.models.Album
+import dev.brahmkshatriya.echo.models.Artist
+import dev.brahmkshatriya.echo.models.FeedPage
+import dev.brahmkshatriya.echo.models.FeedRef
+import dev.brahmkshatriya.echo.models.ImageSource
+import dev.brahmkshatriya.echo.models.ItemAction
+import dev.brahmkshatriya.echo.models.Lyrics
+import dev.brahmkshatriya.echo.models.MediaItem
+import dev.brahmkshatriya.echo.models.PartialDate
+import dev.brahmkshatriya.echo.models.Playlist
+import dev.brahmkshatriya.echo.models.QuickSearchItem
+import dev.brahmkshatriya.echo.models.Radio
+import dev.brahmkshatriya.echo.models.StandardFeedItem
+import dev.brahmkshatriya.echo.models.StreamMedia
+import dev.brahmkshatriya.echo.models.Streamable
+import dev.brahmkshatriya.echo.models.Tab
+import dev.brahmkshatriya.echo.models.Track
+import dev.brahmkshatriya.echo.models.toFeedPage
+import dev.brahmkshatriya.echo.models.toImageSource
+import dev.brahmkshatriya.echo.models.toStreamMedia
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.longOrNull
+
+// ── Safe JSON navigation helpers ──────────────────────────────────────────────
+
+internal fun JsonElement?.objOrNull(): JsonObject? = this as? JsonObject
+internal fun JsonObject.objOrNull(key: String): JsonObject? = this[key] as? JsonObject
+internal fun JsonObject.arrOrNull(key: String): JsonArray? = this[key] as? JsonArray
+internal fun JsonObject.strOrNull(key: String): String? = (this[key] as? JsonPrimitive)?.contentOrNull
+internal fun JsonObject.intOrNull(key: String): Int? = (this[key] as? JsonPrimitive)?.intOrNull
+internal fun JsonObject.longOrNull(key: String): Long? = (this[key] as? JsonPrimitive)?.longOrNull
+
+internal fun JsonObject.joinedRuns(): String? {
+    val simple = strOrNull("simpleText")
+    if (!simple.isNullOrBlank()) return simple
+    val runs = arrOrNull("runs") ?: return null
+    val text = buildString {
+        for (el in runs) {
+            el.objOrNull()?.strOrNull("text")?.let { append(it) }
+        }
+    }
+    return text.takeIf { it.isNotBlank() }
+}
+
+internal fun JsonObject.bestThumbnailUrl(highQuality: Boolean): String? {
+    val thumbs = objOrNull("musicThumbnailRenderer")
+        ?.objOrNull("thumbnail")
+        ?.arrOrNull("thumbnails")
+        ?: objOrNull("thumbnailRenderer")
+            ?.objOrNull("musicThumbnailRenderer")
+            ?.objOrNull("thumbnail")
+            ?.arrOrNull("thumbnails")
+        ?: objOrNull("thumbnail")
+            ?.arrOrNull("thumbnails")
+        ?: arrOrNull("thumbnails")
+        ?: return null
+    val chosen = if (highQuality) {
+        thumbs.maxByOrNull { it.objOrNull()?.intOrNull("width") ?: 0 }
+    } else {
+        thumbs.firstOrNull()
+    }
+    val url = chosen?.objOrNull()?.strOrNull("url") ?: return null
+    return normalizeThumbUrl(url, highQuality)
+}
+
+internal fun normalizeThumbUrl(raw: String, highQuality: Boolean): String {
+    val url = if (raw.startsWith("//")) "https:$raw" else raw
+    if (highQuality && "googleusercontent.com" in url) {
+        val eqIdx = url.lastIndexOf('=')
+        if (eqIdx > url.lastIndexOf('/')) {
+            return url.substring(0, eqIdx) + "=w544-h544-l90-rj"
+        }
+    }
+    return url
+}
+
+internal fun parseDurationMs(text: String?): Long? {
+    if (text.isNullOrBlank()) return null
+    val parts = text.trim().split(':').mapNotNull { it.toLongOrNull() }
+    return when (parts.size) {
+        2 -> (parts[0] * 60 + parts[1]) * 1000L
+        3 -> (parts[0] * 3600 + parts[1] * 60 + parts[2]) * 1000L
+        else -> null
+    }
+}
+
+internal fun extractContinuation(obj: JsonObject?): String? {
+    if (obj == null) return null
+    obj.arrOrNull("continuations")
+        ?.firstOrNull()
+        ?.objOrNull()
+        ?.objOrNull("nextContinuationData")
+        ?.strOrNull("continuation")
+        ?.let { return it }
+    obj.arrOrNull("contents")?.lastOrNull()?.objOrNull()
+        ?.objOrNull("continuationItemRenderer")
+        ?.objOrNull("continuationEndpoint")
+        ?.objOrNull("continuationCommand")
+        ?.strOrNull("token")
+        ?.let { return it }
+    return null
+}
+
+// ── Parsers for YouTube Music Innertube responses ─────────────────────────────
+
+internal object InnertubeParsers {
+
+    private val trackActions = setOf(ItemAction.Play, ItemAction.Radio, ItemAction.Like, ItemAction.Share)
+    private val containerActions = setOf(ItemAction.Play, ItemAction.Radio, ItemAction.Save, ItemAction.Share)
+    private val artistActions = setOf(ItemAction.Radio, ItemAction.Follow, ItemAction.Share)
+
+    fun parseSearchTabs(): List<Tab> = listOf(
+        Tab("all", "All"),
+        Tab("songs", "Songs", mapOf("params" to "EgWKAQIIAWoMEAMQBBAJEAoQBRAREBA%3D")),
+        Tab("videos", "Videos", mapOf("params" to "EgWKAQIQAWoMEAMQBBAJEAoQBRAREBA%3D")),
+        Tab("albums", "Albums", mapOf("params" to "EgWKAQIYAWoMEAMQBBAJEAoQBRAREBA%3D")),
+        Tab("artists", "Artists", mapOf("params" to "EgWKAQIgAWoMEAMQBBAJEAoQBRAREBA%3D")),
+        Tab("playlists", "Playlists", mapOf("params" to "EgeKAQQoAEABagoQAxAEEAkQChAF")),
+    )
+
+    fun parseLibraryTabs(): List<Tab> = listOf(
+        Tab("playlists", "Playlists", mapOf("browseId" to "FEmusic_liked_playlists")),
+        Tab("songs", "Songs", mapOf("browseId" to "FEmusic_liked_videos")),
+        Tab("albums", "Albums", mapOf("browseId" to "FEmusic_liked_albums")),
+        Tab("artists", "Artists", mapOf("browseId" to "FEmusic_library_corpus_track_artists")),
+    )
+
+    fun parseQuickSearch(response: JsonObject): List<QuickSearchItem> {
+        val out = mutableListOf<QuickSearchItem>()
+        val contents = response.arrOrNull("contents") ?: return out
+        for (sectionEl in contents) {
+            val items = sectionEl.objOrNull()
+                ?.objOrNull("searchSuggestionsSectionRenderer")
+                ?.arrOrNull("contents")
+                ?: continue
+            for (itemEl in items) {
+                val renderer = itemEl.objOrNull()
+                    ?.objOrNull("searchSuggestionRenderer")
+                    ?: continue
+                val query = renderer.objOrNull("navigationEndpoint")
+                    ?.objOrNull("searchEndpoint")
+                    ?.strOrNull("query")
+                    ?: renderer.objOrNull("suggestion")?.joinedRuns()
+                    ?: continue
+                out.add(QuickSearchItem.Query(query = query))
+            }
+        }
+        return out
+    }
+
+    fun parseFeedPage(
+        response: JsonObject,
+        highQuality: Boolean,
+    ): FeedPage<StandardFeedItem> {
+        val items = mutableListOf<StandardFeedItem>()
+        var nextCursor: String? = null
+        val tabs = mutableListOf<Tab>()
+
+        // Handle continuation responses directly
+        val contContents = response.objOrNull("continuationContents")
+        if (contContents != null) {
+            val sectionListCont = contContents.objOrNull("sectionListContinuation")
+            if (sectionListCont != null) {
+                parseSections(sectionListCont.arrOrNull("contents"), highQuality, items)
+                nextCursor = extractContinuation(sectionListCont)
+                return items.toFeedPage(nextCursor = nextCursor)
+            }
+            val shelfCont = contContents.objOrNull("musicShelfContinuation")
+            if (shelfCont != null) {
+                val media = parseShelfItems(shelfCont.arrOrNull("contents"), highQuality)
+                media.forEach { items.add(StandardFeedItem.Media(it)) }
+                nextCursor = extractContinuation(shelfCont)
+                return items.toFeedPage(nextCursor = nextCursor)
+            }
+            val gridCont = contContents.objOrNull("gridContinuation")
+            if (gridCont != null) {
+                val media = parseShelfItems(gridCont.arrOrNull("items"), highQuality)
+                media.forEach { items.add(StandardFeedItem.Media(it)) }
+                nextCursor = extractContinuation(gridCont)
+                return items.toFeedPage(nextCursor = nextCursor)
+            }
+        }
+
+        val singleColTabs = response.objOrNull("contents")
+            ?.objOrNull("singleColumnBrowseResultsRenderer")
+            ?.arrOrNull("tabs")
+        val tabbedSearchTabs = response.objOrNull("contents")
+            ?.objOrNull("tabbedSearchResultsRenderer")
+            ?.arrOrNull("tabs")
+        val rootTabs = singleColTabs ?: tabbedSearchTabs
+
+        if (rootTabs != null) {
+            for (tabEl in rootTabs) {
+                val tabRenderer = tabEl.objOrNull()?.objOrNull("tabRenderer") ?: continue
+                val sectionList = tabRenderer.objOrNull("content")
+                    ?.objOrNull("sectionListRenderer")
+                    ?: continue
+
+                // Extract filter chips (e.g. Home mood chips) as tabs when present
+                sectionList.objOrNull("header")
+                    ?.objOrNull("chipCloudRenderer")
+                    ?.arrOrNull("chips")
+                    ?.forEachIndexed { idx, chipEl ->
+                        val chip = chipEl.objOrNull()?.objOrNull("chipCloudChipRenderer") ?: return@forEachIndexed
+                        val label = chip.objOrNull("text")?.joinedRuns() ?: return@forEachIndexed
+                        val params = chip.objOrNull("navigationEndpoint")
+                            ?.objOrNull("browseEndpoint")
+                            ?.strOrNull("params")
+                        val extras = if (params != null) mapOf("params" to params) else emptyMap()
+                        tabs.add(Tab(id = params ?: "chip_$idx", title = label, extras = extras))
+                    }
+
+                parseSections(sectionList.arrOrNull("contents"), highQuality, items)
+                if (nextCursor == null) nextCursor = extractContinuation(sectionList)
+            }
+        }
+
+        return items.toFeedPage(
+            nextCursor = nextCursor,
+            tabs = tabs.takeIf { it.isNotEmpty() },
+        )
+    }
+
+    private fun parseSections(
+        contents: JsonArray?,
+        highQuality: Boolean,
+        out: MutableList<StandardFeedItem>,
+    ) {
+        if (contents == null) return
+        for ((idx, el) in contents.withIndex()) {
+            val obj = el.objOrNull() ?: continue
+
+            obj.objOrNull("musicCarouselShelfRenderer")?.let { shelf ->
+                val title = shelf.objOrNull("header")
+                    ?.objOrNull("musicCarouselShelfBasicHeaderRenderer")
+                    ?.objOrNull("title")
+                    ?.joinedRuns()
+                val moreBrowse = shelf.objOrNull("header")
+                    ?.objOrNull("musicCarouselShelfBasicHeaderRenderer")
+                    ?.objOrNull("moreContentButton")
+                    ?.objOrNull("buttonRenderer")
+                    ?.objOrNull("navigationEndpoint")
+                    ?.objOrNull("browseEndpoint")
+                val moreRef = moreBrowse?.strOrNull("browseId")?.let { bid ->
+                    val params = moreBrowse.strOrNull("params")
+                    FeedRef(
+                        id = bid,
+                        title = title,
+                        extras = if (params != null) mapOf("params" to params) else emptyMap(),
+                    )
+                }
+                val items = parseShelfItems(shelf.arrOrNull("contents"), highQuality)
+                if (items.isNotEmpty()) {
+                    out.add(
+                        StandardFeedItem.Section(
+                            id = "carousel_${idx}_${title.orEmpty()}",
+                            title = title.orEmpty(),
+                            items = items,
+                            more = moreRef,
+                        ),
+                    )
+                }
+            }
+
+            obj.objOrNull("musicShelfRenderer")?.let { shelf ->
+                val title = shelf.objOrNull("title")?.joinedRuns()
+                val moreBrowse = shelf.objOrNull("bottomEndpoint")?.objOrNull("browseEndpoint")
+                val moreRef = moreBrowse?.strOrNull("browseId")?.let { bid ->
+                    val params = moreBrowse.strOrNull("params")
+                    FeedRef(
+                        id = bid,
+                        title = title,
+                        extras = if (params != null) mapOf("params" to params) else emptyMap(),
+                    )
+                }
+                val items = parseShelfItems(shelf.arrOrNull("contents"), highQuality)
+                if (items.isNotEmpty()) {
+                    val allTracks = items.filterIsInstance<Track>()
+                    if (allTracks.size == items.size && title != null) {
+                        out.add(
+                            StandardFeedItem.TrackList(
+                                id = "tracks_${idx}_$title",
+                                title = title.orEmpty(),
+                                tracks = allTracks,
+                                more = moreRef,
+                            ),
+                        )
+                    } else if (title != null) {
+                        out.add(
+                            StandardFeedItem.Section(
+                                id = "shelf_${idx}_$title",
+                                title = title.orEmpty(),
+                                items = items,
+                                more = moreRef,
+                            ),
+                        )
+                    } else {
+                        items.forEach { out.add(StandardFeedItem.Media(it)) }
+                    }
+                }
+            }
+
+            obj.objOrNull("gridRenderer")?.let { grid ->
+                val title = grid.objOrNull("header")
+                    ?.objOrNull("gridHeaderRenderer")
+                    ?.objOrNull("title")
+                    ?.joinedRuns()
+                val items = parseShelfItems(grid.arrOrNull("items"), highQuality)
+                if (items.isNotEmpty()) {
+                    if (title != null) {
+                        out.add(
+                            StandardFeedItem.Section(
+                                id = "grid_${idx}_$title",
+                                title = title.orEmpty(),
+                                items = items,
+                            ),
+                        )
+                    } else {
+                        items.forEach { out.add(StandardFeedItem.Media(it)) }
+                    }
+                }
+            }
+
+            obj.objOrNull("musicCardShelfRenderer")?.let { card ->
+                val title = card.objOrNull("title")?.joinedRuns()
+                val cover = card.bestThumbnailUrl(highQuality)?.toImageSource()
+                val nav = card.objOrNull("title")
+                    ?.arrOrNull("runs")?.firstOrNull()?.objOrNull()
+                    ?.objOrNull("navigationEndpoint")
+                val topItem = parseNavEndpointAsMedia(nav, title, cover, card.objOrNull("subtitle")?.joinedRuns())
+                if (topItem != null) out.add(StandardFeedItem.Media(topItem))
+                val subItems = parseShelfItems(card.arrOrNull("contents"), highQuality)
+                if (subItems.isNotEmpty()) {
+                    out.add(
+                        StandardFeedItem.Section(
+                            id = "card_${idx}_${title.orEmpty()}",
+                            title = card.objOrNull("header")
+                                ?.objOrNull("musicCardShelfHeaderBasicRenderer")
+                                ?.objOrNull("title")?.joinedRuns() ?: "More results",
+                            items = subItems,
+                        ),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun parseShelfItems(arr: JsonArray?, highQuality: Boolean): List<MediaItem> {
+        if (arr == null) return emptyList()
+        val out = mutableListOf<MediaItem>()
+        for (el in arr) {
+            val obj = el.objOrNull() ?: continue
+            obj.objOrNull("musicResponsiveListItemRenderer")?.let { r ->
+                parseResponsiveItem(r, highQuality)?.let { out.add(it) }
+            }
+            obj.objOrNull("musicTwoRowItemRenderer")?.let { r ->
+                parseTwoRowItem(r, highQuality)?.let { out.add(it) }
+            }
+        }
+        return out
+    }
+
+    private fun parseResponsiveItem(r: JsonObject, highQuality: Boolean): MediaItem? {
+        val flexCols = r.arrOrNull("flexColumns") ?: return null
+        val titleCol = flexCols.getOrNull(0)?.objOrNull()
+            ?.objOrNull("musicResponsiveListItemFlexColumnRenderer")
+            ?.objOrNull("text")
+        val title = titleCol?.joinedRuns() ?: return null
+        val subtitleRuns = flexCols.getOrNull(1)?.objOrNull()
+            ?.objOrNull("musicResponsiveListItemFlexColumnRenderer")
+            ?.objOrNull("text")
+            ?.arrOrNull("runs")
+        val subtitle = flexCols.getOrNull(1)?.objOrNull()
+            ?.objOrNull("musicResponsiveListItemFlexColumnRenderer")
+            ?.objOrNull("text")
+            ?.joinedRuns()
+        val cover = r.bestThumbnailUrl(highQuality)?.toImageSource()
+        val isExplicit = r.arrOrNull("badges")?.any { badge ->
+            badge.objOrNull()
+                ?.objOrNull("musicInlineBadgeRenderer")
+                ?.objOrNull("icon")
+                ?.strOrNull("iconType") == "MUSIC_EXPLICIT_BADGE"
+        } == true
+
+        val videoId = r.objOrNull("playlistItemData")?.strOrNull("videoId")
+            ?: r.objOrNull("overlay")
+                ?.objOrNull("musicItemThumbnailOverlayRenderer")
+                ?.objOrNull("content")
+                ?.objOrNull("musicPlayButtonRenderer")
+                ?.objOrNull("playNavigationEndpoint")
+                ?.objOrNull("watchEndpoint")
+                ?.strOrNull("videoId")
+
+        val artists = mutableListOf<Artist>()
+        var album: Album? = null
+        var durationMs: Long? = null
+        subtitleRuns?.forEach { runEl ->
+            val run = runEl.objOrNull() ?: return@forEach
+            val text = run.strOrNull("text")?.trim() ?: return@forEach
+            if (text.isEmpty() || text == "•" || text == "," || text == "&") return@forEach
+            val browse = run.objOrNull("navigationEndpoint")?.objOrNull("browseEndpoint")
+            val bid = browse?.strOrNull("browseId")
+            val pageType = browse?.objOrNull("browseEndpointContextSupportedConfigs")
+                ?.objOrNull("browseEndpointContextMusicConfig")
+                ?.strOrNull("pageType")
+            when {
+                bid != null && (pageType == "MUSIC_PAGE_TYPE_ARTIST" || pageType == "MUSIC_PAGE_TYPE_USER_CHANNEL") ->
+                    artists.add(Artist(id = bid, name = text))
+                bid != null && pageType == "MUSIC_PAGE_TYPE_ALBUM" ->
+                    album = Album(id = bid, title = text)
+                durationMs == null && ':' in text ->
+                    durationMs = parseDurationMs(text)
+            }
+        }
+        // Fallback duration from fixedColumns
+        if (durationMs == null) {
+            r.arrOrNull("fixedColumns")?.firstOrNull()?.objOrNull()
+                ?.objOrNull("musicResponsiveListItemFixedColumnRenderer")
+                ?.objOrNull("text")?.joinedRuns()
+                ?.let { durationMs = parseDurationMs(it) }
+        }
+
+        if (!videoId.isNullOrBlank()) {
+            return Track(
+                id = videoId,
+                title = title,
+                subtitle = subtitle,
+                cover = cover,
+                artists = artists,
+                album = album,
+                durationMs = durationMs,
+                isExplicit = isExplicit,
+                actions = trackActions,
+            )
+        }
+
+        val nav = r.objOrNull("navigationEndpoint")
+            ?: titleCol.arrOrNull("runs")?.firstOrNull()?.objOrNull()?.objOrNull("navigationEndpoint")
+        return parseNavEndpointAsMedia(nav, title, cover, subtitle, isExplicit)
+    }
+
+    private fun parseTwoRowItem(r: JsonObject, highQuality: Boolean): MediaItem? {
+        val title = r.objOrNull("title")?.joinedRuns() ?: return null
+        val subtitle = r.objOrNull("subtitle")?.joinedRuns()
+        val cover = r.bestThumbnailUrl(highQuality)?.toImageSource()
+        val nav = r.objOrNull("navigationEndpoint")
+        val isExplicit = r.arrOrNull("subtitleBadges")?.any { badge ->
+            badge.objOrNull()
+                ?.objOrNull("musicInlineBadgeRenderer")
+                ?.objOrNull("icon")
+                ?.strOrNull("iconType") == "MUSIC_EXPLICIT_BADGE"
+        } == true
+        return parseNavEndpointAsMedia(nav, title, cover, subtitle, isExplicit)
+    }
+
+    private fun parseNavEndpointAsMedia(
+        nav: JsonObject?,
+        title: String?,
+        cover: ImageSource?,
+        subtitle: String?,
+        isExplicit: Boolean = false,
+    ): MediaItem? {
+        if (nav == null || title.isNullOrBlank()) return null
+        nav.objOrNull("watchEndpoint")?.strOrNull("videoId")?.let { vid ->
+            return Track(
+                id = vid,
+                title = title,
+                subtitle = subtitle,
+                cover = cover,
+                isExplicit = isExplicit,
+                actions = trackActions,
+            )
+        }
+        val browse = nav.objOrNull("browseEndpoint") ?: return null
+        val bid = browse.strOrNull("browseId") ?: return null
+        val pageType = browse.objOrNull("browseEndpointContextSupportedConfigs")
+            ?.objOrNull("browseEndpointContextMusicConfig")
+            ?.strOrNull("pageType")
+        return when (pageType) {
+            "MUSIC_PAGE_TYPE_ALBUM" -> Album(
+                id = bid,
+                title = title,
+                subtitle = subtitle,
+                cover = cover,
+                isExplicit = isExplicit,
+                actions = containerActions,
+            )
+            "MUSIC_PAGE_TYPE_ARTIST", "MUSIC_PAGE_TYPE_USER_CHANNEL" -> Artist(
+                id = bid,
+                name = title,
+                subtitle = subtitle,
+                cover = cover,
+                actions = artistActions,
+            )
+            "MUSIC_PAGE_TYPE_PLAYLIST" -> Playlist(
+                id = bid,
+                title = title,
+                subtitle = subtitle,
+                cover = cover,
+                actions = containerActions,
+            )
+            else -> when {
+                bid.startsWith("MPREb_") -> Album(id = bid, title = title, subtitle = subtitle, cover = cover, actions = containerActions)
+                bid.startsWith("UC") -> Artist(id = bid, name = title, subtitle = subtitle, cover = cover, actions = artistActions)
+                bid.startsWith("VL") || bid.startsWith("PL") || bid.startsWith("OLAK") ->
+                    Playlist(id = bid, title = title, subtitle = subtitle, cover = cover, actions = containerActions)
+                else -> null
+            }
+        }
+    }
+
+    // ── Track & Stream parsing ────────────────────────────────────────────────
+
+    fun parseTrackDetailsAndStreamables(
+        playerJson: JsonObject,
+        fallback: Track,
+        highQuality: Boolean,
+        enableVideo: Boolean,
+    ): Track {
+        val details = playerJson.objOrNull("videoDetails")
+        val streaming = playerJson.objOrNull("streamingData")
+        val streamables = mutableListOf<Streamable>()
+
+        val adaptive = streaming?.arrOrNull("adaptiveFormats").orEmpty()
+        val progressive = streaming?.arrOrNull("formats").orEmpty()
+
+        for (el in adaptive + progressive) {
+            val f = el.objOrNull() ?: continue
+            val itag = f.intOrNull("itag") ?: continue
+            val mimeRaw = f.strOrNull("mimeType") ?: continue
+            val url = f.strOrNull("url") ?: continue // skip cipher-only formats on Wasm (no Rhino)
+            val isAudio = mimeRaw.startsWith("audio/")
+            if (!isAudio && !enableVideo) continue
+            val bitrate = f.intOrNull("averageBitrate") ?: f.intOrNull("bitrate") ?: 0
+            val mime = mimeRaw.substringBefore(';').trim()
+            val codec = mimeRaw.substringAfter("codecs=", "").trim('"', ' ').ifBlank { null }
+            val label = if (isAudio) {
+                val kbps = bitrate / 1000
+                val fmt = when {
+                    "webm" in mime -> "Opus"
+                    "mp4" in mime -> "AAC"
+                    else -> mime.substringAfter('/')
+                }
+                if (kbps > 0) "$fmt ${kbps}k" else fmt
+            } else {
+                val qLabel = f.strOrNull("qualityLabel") ?: "Video"
+                "Video $qLabel"
+            }
+            val id = "itag_$itag"
+            if (streamables.any { it.id == id }) continue
+            streamables.add(
+                Streamable(
+                    id = id,
+                    kind = if (isAudio) Streamable.Kind.Audio else Streamable.Kind.Video,
+                    quality = if (isAudio) bitrate else (f.intOrNull("height") ?: 0),
+                    label = label,
+                    mimeType = mime,
+                    bitrate = bitrate.takeIf { it > 0 },
+                    sampleRate = f.strOrNull("audioSampleRate")?.toIntOrNull(),
+                    extras = buildMap {
+                        put("url", url)
+                        put("itag", itag.toString())
+                        put("isVideo", (!isAudio).toString())
+                        if (codec != null) put("codec", codec)
+                    },
+                ),
+            )
+        }
+
+        // HLS manifest fallback (common on iOS/visionOS clients)
+        streaming?.strOrNull("hlsManifestUrl")?.takeIf { it.isNotBlank() }?.let { hlsUrl ->
+            streamables.add(
+                Streamable(
+                    id = "hls_auto",
+                    kind = Streamable.Kind.Audio,
+                    quality = 160_000,
+                    label = "HLS Auto",
+                    mimeType = "application/x-mpegURL",
+                    extras = mapOf("url" to hlsUrl, "hls" to "true"),
+                ),
+            )
+        }
+
+        val sorted = streamables.sortedByDescending {
+            (if (it.kind == Streamable.Kind.Audio) 10_000_000 else 0) + it.quality
+        }
+
+        val durationMs = details?.strOrNull("lengthSeconds")?.toLongOrNull()?.times(1000L)
+            ?: fallback.durationMs
+        val title = details?.strOrNull("title") ?: fallback.title
+        val author = details?.strOrNull("author")
+        val channelId = details?.strOrNull("channelId")
+        val cover = details?.objOrNull("thumbnail")?.bestThumbnailUrl(highQuality)?.toImageSource()
+            ?: fallback.cover
+        val artists = fallback.artists.ifEmpty {
+            if (!author.isNullOrBlank()) listOf(Artist(id = channelId ?: author, name = author))
+            else emptyList()
+        }
+
+        return fallback.copy(
+            title = title,
+            cover = cover,
+            artists = artists,
+            durationMs = durationMs,
+            plays = details?.strOrNull("viewCount")?.toLongOrNull() ?: fallback.plays,
+            streamables = sorted,
+            actions = trackActions,
+        )
+    }
+
+    fun streamableToMedia(streamable: Streamable): StreamMedia? {
+        val url = streamable.extras["url"]?.takeIf { it.isNotBlank() } ?: return null
+        val isHls = streamable.extras["hls"] == "true"
+        val isVideo = streamable.extras["isVideo"] == "true" || streamable.kind == Streamable.Kind.Video
+        return url.toStreamMedia(
+            format = if (isHls) StreamMedia.Http.Format.Hls else StreamMedia.Http.Format.Auto,
+            mimeType = streamable.mimeType,
+            isVideo = isVideo,
+        )
+    }
+
+    // ── Album / Artist / Playlist / Radio parsing ─────────────────────────────
+
+    fun parseAlbumHeaderAndTracks(
+        response: JsonObject,
+        fallback: Album,
+        highQuality: Boolean,
+    ): Pair<Album, List<Track>> {
+        val header = response.objOrNull("contents")
+            ?.objOrNull("twoColumnBrowseResultsRenderer")
+            ?.arrOrNull("tabs")?.firstOrNull()?.objOrNull()
+            ?.objOrNull("tabRenderer")?.objOrNull("content")
+            ?.objOrNull("sectionListRenderer")?.arrOrNull("contents")?.firstOrNull()?.objOrNull()
+            ?.objOrNull("musicResponsiveHeaderRenderer")
+            ?: response.objOrNull("header")?.objOrNull("musicDetailHeaderRenderer")
+
+        val title = header?.objOrNull("title")?.joinedRuns() ?: fallback.title
+        val subtitle = header?.objOrNull("subtitle")?.joinedRuns() ?: fallback.subtitle
+        val desc = header?.objOrNull("description")
+            ?.objOrNull("musicDescriptionShelfRenderer")
+            ?.objOrNull("description")?.joinedRuns() ?: fallback.description
+        val cover = header?.bestThumbnailUrl(highQuality)?.toImageSource() ?: fallback.cover
+        val year = header?.objOrNull("subtitle")?.arrOrNull("runs")
+            ?.mapNotNull { it.objOrNull()?.strOrNull("text")?.trim()?.toIntOrNull() }
+            ?.firstOrNull { it in 1900..2100 }
+        val album = fallback.copy(
+            title = title,
+            subtitle = subtitle,
+            description = desc,
+            cover = cover,
+            releaseDate = year?.let { PartialDate(it) } ?: fallback.releaseDate,
+            actions = containerActions,
+        )
+        val tracks = extractTracksFromBrowse(response, highQuality, album)
+        return album.copy(trackCount = tracks.size.toLong().takeIf { it > 0 }) to tracks
+    }
+
+    fun parsePlaylistHeaderAndTracks(
+        response: JsonObject,
+        fallback: Playlist,
+        highQuality: Boolean,
+    ): Pair<Playlist, FeedPage<Track>> {
+        val header = response.objOrNull("contents")
+            ?.objOrNull("twoColumnBrowseResultsRenderer")
+            ?.arrOrNull("tabs")?.firstOrNull()?.objOrNull()
+            ?.objOrNull("tabRenderer")?.objOrNull("content")
+            ?.objOrNull("sectionListRenderer")?.arrOrNull("contents")?.firstOrNull()?.objOrNull()
+            ?.let { it.objOrNull("musicResponsiveHeaderRenderer") ?: it.objOrNull("musicEditablePlaylistDetailHeaderRenderer")?.objOrNull("header")?.objOrNull("musicResponsiveHeaderRenderer") }
+            ?: response.objOrNull("header")?.objOrNull("musicDetailHeaderRenderer")
+
+        val title = header?.objOrNull("title")?.joinedRuns() ?: fallback.title
+        val subtitle = header?.objOrNull("subtitle")?.joinedRuns() ?: fallback.subtitle
+        val cover = header?.bestThumbnailUrl(highQuality)?.toImageSource() ?: fallback.cover
+        val playlist = fallback.copy(
+            title = title,
+            subtitle = subtitle,
+            cover = cover,
+            actions = containerActions,
+        )
+        val tracks = extractTracksFromBrowse(response, highQuality, null)
+        val cont = response.objOrNull("contents")
+            ?.objOrNull("twoColumnBrowseResultsRenderer")
+            ?.objOrNull("secondaryContents")
+            ?.objOrNull("sectionListRenderer")
+            ?.arrOrNull("contents")?.firstOrNull()?.objOrNull()
+            ?.objOrNull("musicPlaylistShelfRenderer")
+            ?.let { extractContinuation(it) }
+            ?: response.objOrNull("continuationContents")
+                ?.objOrNull("musicPlaylistShelfContinuation")
+                ?.let { extractContinuation(it) }
+        return playlist to tracks.toFeedPage(nextCursor = cont)
+    }
+
+    fun parseArtist(
+        response: JsonObject,
+        fallback: Artist,
+        highQuality: Boolean,
+    ): Artist {
+        val header = response.objOrNull("header")
+            ?.let { it.objOrNull("musicImmersiveHeaderRenderer") ?: it.objOrNull("musicVisualHeaderRenderer") }
+            ?: return fallback
+        val name = header.objOrNull("title")?.joinedRuns() ?: fallback.name
+        val bio = header.objOrNull("description")?.joinedRuns() ?: fallback.bio
+        val cover = header.bestThumbnailUrl(highQuality)?.toImageSource() ?: fallback.cover
+        return fallback.copy(
+            name = name,
+            bio = bio,
+            cover = cover,
+            background = cover ?: fallback.background,
+            actions = artistActions,
+        )
+    }
+
+    fun parseRadioTracks(
+        response: JsonObject,
+        highQuality: Boolean,
+    ): FeedPage<Track> {
+        val queue = response.objOrNull("contents")
+            ?.objOrNull("singleColumnMusicWatchNextResultsRenderer")
+            ?.objOrNull("tabbedRenderer")
+            ?.objOrNull("watchNextTabbedResultsRenderer")
+            ?.arrOrNull("tabs")?.firstOrNull()?.objOrNull()
+            ?.objOrNull("tabRenderer")?.objOrNull("content")
+            ?.objOrNull("musicQueueRenderer")
+            ?.objOrNull("content")
+            ?.objOrNull("playlistPanelRenderer")
+            ?: response.objOrNull("continuationContents")?.objOrNull("playlistPanelContinuation")
+            ?: return emptyList<Track>().toFeedPage()
+
+        val tracks = queue.arrOrNull("contents").orEmpty().mapNotNull { el ->
+            val r = el.objOrNull()?.objOrNull("playlistPanelVideoRenderer") ?: return@mapNotNull null
+            val vid = r.strOrNull("videoId") ?: return@mapNotNull null
+            val title = r.objOrNull("title")?.joinedRuns() ?: return@mapNotNull null
+            val subtitle = r.objOrNull("shortBylineText")?.joinedRuns()
+            val cover = r.bestThumbnailUrl(highQuality)?.toImageSource()
+            val dur = parseDurationMs(r.objOrNull("lengthText")?.joinedRuns())
+            Track(
+                id = vid,
+                title = title,
+                subtitle = subtitle,
+                cover = cover,
+                durationMs = dur,
+                actions = trackActions,
+            )
+        }
+        return tracks.toFeedPage(nextCursor = extractContinuation(queue))
+    }
+
+    fun extractLyricsBrowseId(nextResponse: JsonObject): String? {
+        val tabs = nextResponse.objOrNull("contents")
+            ?.objOrNull("singleColumnMusicWatchNextResultsRenderer")
+            ?.objOrNull("tabbedRenderer")
+            ?.objOrNull("watchNextTabbedResultsRenderer")
+            ?.arrOrNull("tabs")
+            ?: return null
+        for (tabEl in tabs) {
+            val tab = tabEl.objOrNull()?.objOrNull("tabRenderer") ?: continue
+            val title = tab.strOrNull("title")?.lowercase() ?: continue
+            if (title == "lyrics") {
+                return tab.objOrNull("endpoint")
+                    ?.objOrNull("browseEndpoint")
+                    ?.strOrNull("browseId")
+            }
+        }
+        return null
+    }
+
+    fun parseYtmLyricsText(browseResponse: JsonObject): String? {
+        val sections = browseResponse.objOrNull("contents")
+            ?.objOrNull("sectionListRenderer")
+            ?.arrOrNull("contents")
+            ?: return null
+        for (el in sections) {
+            val text = el.objOrNull()
+                ?.objOrNull("musicDescriptionShelfRenderer")
+                ?.objOrNull("description")
+                ?.joinedRuns()
+            if (!text.isNullOrBlank()) return text
+        }
+        return null
+    }
+
+    fun parseLrcLibContent(obj: JsonObject): Lyrics.Content? {
+        val synced = obj.strOrNull("syncedLyrics")
+        if (!synced.isNullOrBlank()) {
+            val lines = parseLrc(synced)
+            if (lines.isNotEmpty()) return Lyrics.Line(lines)
+        }
+        val plain = obj.strOrNull("plainLyrics")
+        if (!plain.isNullOrBlank()) return Lyrics.Simple(plain)
+        return null
+    }
+
+    private fun parseLrc(lrc: String): List<Lyrics.LineLyric> {
+        val regex = Regex("""\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?]\s*(.*)""")
+        val raw = mutableListOf<Pair<Long, String>>()
+        for (line in lrc.lineSequence()) {
+            val m = regex.find(line) ?: continue
+            val min = m.groupValues[1].toLongOrNull() ?: continue
+            val sec = m.groupValues[2].toLongOrNull() ?: continue
+            val fracStr = m.groupValues[3]
+            val ms = when (fracStr.length) {
+                0 -> 0L
+                1 -> (fracStr.toLongOrNull() ?: 0L) * 100L
+                2 -> (fracStr.toLongOrNull() ?: 0L) * 10L
+                else -> fracStr.take(3).toLongOrNull() ?: 0L
+            }
+            val text = m.groupValues[4].trim()
+            if (text.isNotEmpty()) {
+                raw.add((min * 60_000L + sec * 1_000L + ms) to text)
+            }
+        }
+        val sorted = raw.sortedBy { it.first }
+        return sorted.mapIndexed { i, (start, text) ->
+            val end = sorted.getOrNull(i + 1)?.first ?: (start + 4_000L)
+            Lyrics.LineLyric(startMs = start, endMs = end.coerceAtLeast(start + 100L), text = text)
+        }
+    }
+
+    private fun extractTracksFromBrowse(
+        response: JsonObject,
+        highQuality: Boolean,
+        parentAlbum: Album?,
+    ): List<Track> {
+        val sections = response.objOrNull("contents")
+            ?.objOrNull("twoColumnBrowseResultsRenderer")
+            ?.objOrNull("secondaryContents")
+            ?.objOrNull("sectionListRenderer")
+            ?.arrOrNull("contents")
+            ?: response.objOrNull("contents")
+                ?.objOrNull("singleColumnBrowseResultsRenderer")
+                ?.arrOrNull("tabs")?.firstOrNull()?.objOrNull()
+                ?.objOrNull("tabRenderer")?.objOrNull("content")
+                ?.objOrNull("sectionListRenderer")?.arrOrNull("contents")
+            ?: response.objOrNull("continuationContents")
+                ?.objOrNull("musicPlaylistShelfContinuation")
+                ?.arrOrNull("contents")
+                ?.let { arr -> return parseShelfItems(arr, highQuality).filterIsInstance<Track>() }
+            ?: return emptyList()
+
+        val out = mutableListOf<Track>()
+        for (el in sections) {
+            val obj = el.objOrNull() ?: continue
+            val listArr = obj.objOrNull("musicShelfRenderer")?.arrOrNull("contents")
+                ?: obj.objOrNull("musicPlaylistShelfRenderer")?.arrOrNull("contents")
+                ?: continue
+            for (item in parseShelfItems(listArr, highQuality)) {
+                if (item is Track) {
+                    out.add(
+                        if (parentAlbum != null && item.album == null) {
+                            item.copy(album = parentAlbum, cover = item.cover ?: parentAlbum.cover)
+                        } else item,
+                    )
+                }
+            }
+        }
+        return out
+    }
+}

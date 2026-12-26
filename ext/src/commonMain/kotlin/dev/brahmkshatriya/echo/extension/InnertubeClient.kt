@@ -1,0 +1,363 @@
+package dev.brahmkshatriya.echo.extension
+
+import dev.brahmkshatriya.echo.dsl.EchoCredentials
+import dev.brahmkshatriya.echo.dsl.EchoLogger
+import dev.brahmkshatriya.echo.models.EchoError
+import dev.brahmkshatriya.echo.models.asException
+import io.ktor.client.HttpClient
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.post
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.contentType
+import io.ktor.http.encodeURLParameter
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.put
+
+internal const val YTM_ORIGIN = "https://music.youtube.com"
+internal const val YTM_API_BASE = "https://music.youtube.com/youtubei/v1"
+internal const val YT_API_BASE = "https://www.youtube.com/youtubei/v1"
+internal const val CREDENTIAL_COOKIE_KEY = "ytm_cookie"
+
+internal class InnertubeClient(
+    private val http: HttpClient,
+    private val credentials: EchoCredentials,
+    private val log: EchoLogger,
+    private val hl: () -> String = { "en" },
+    private val gl: () -> String = { "US" },
+) {
+    val json = Json {
+        ignoreUnknownKeys = true
+        isLenient = true
+    }
+
+    private var cachedVisitorData: String? = null
+    private var cachedCookie: String? = null
+
+    suspend fun setCookie(cookie: String?) {
+        cachedCookie = cookie?.takeIf { it.isNotBlank() }
+        if (cachedCookie != null) {
+            credentials.put(CREDENTIAL_COOKIE_KEY, cachedCookie!!)
+        } else {
+            credentials.remove(CREDENTIAL_COOKIE_KEY)
+        }
+    }
+
+    suspend fun getCookie(): String? {
+        if (cachedCookie != null) return cachedCookie
+        cachedCookie = credentials.get(CREDENTIAL_COOKIE_KEY)?.takeIf { it.isNotBlank() }
+        return cachedCookie
+    }
+
+    suspend fun isLoggedIn(): Boolean {
+        val cookie = getCookie() ?: return false
+        return CookieParser.hasValidSapisid(cookie)
+    }
+
+    suspend fun ensureVisitorData(): String? {
+        if (!cachedVisitorData.isNullOrBlank()) return cachedVisitorData
+        val obj = runCatching {
+            postYtm("visitor_id", buildJsonObject {}, requireAuth = false)
+        }.getOrNull()
+        cachedVisitorData = obj
+            ?.objOrNull("responseContext")
+            ?.strOrNull("visitorData")
+            ?.takeIf { it.isNotBlank() }
+        return cachedVisitorData
+    }
+
+    suspend fun postYtm(
+        endpoint: String,
+        body: JsonObject,
+        continuation: String? = null,
+        requireAuth: Boolean = false,
+        useWebContext: SpoofClient = SpoofClient.WEB_REMIX,
+    ): JsonObject {
+        val cookie = getCookie()
+        if (requireAuth && (cookie == null || !CookieParser.hasValidSapisid(cookie))) {
+            throw EchoError.LoginRequired.asException("Sign in to YouTube Music to access this feature")
+        }
+        val visitor = cachedVisitorData
+        val payload = buildJsonObject {
+            put("context", useWebContext.buildClientContext(visitor, hl(), gl()))
+            for ((k, v) in body) {
+                put(k, v)
+            }
+        }
+        val url = buildString {
+            append(YTM_API_BASE)
+            append('/')
+            append(endpoint)
+            append("?prettyPrint=false")
+            if (!continuation.isNullOrBlank()) {
+                append("&continuation=")
+                append(continuation.encodeURLParameter())
+                append("&ctoken=")
+                append(continuation.encodeURLParameter())
+            }
+        }
+
+        val response = http.post(url) {
+            contentType(ContentType.Application.Json)
+            header("User-Agent", useWebContext.userAgent)
+            header("Origin", useWebContext.origin)
+            header("Referer", "${useWebContext.origin}/")
+            header("X-YouTube-Client-Name", useWebContext.clientNumber)
+            header("X-YouTube-Client-Version", useWebContext.clientVersion)
+            header("X-Origin", useWebContext.origin)
+            if (!visitor.isNullOrBlank()) {
+                header("X-Goog-Visitor-Id", visitor)
+            }
+            if (cookie != null && CookieParser.hasValidSapisid(cookie)) {
+                header("Cookie", cookie)
+                CookieParser.generateDynamicAuthHeader(cookie, useWebContext.origin)?.let {
+                    header("Authorization", it)
+                }
+                header("X-Goog-AuthUser", "0")
+            }
+            setBody(payload.toString())
+        }
+
+        val status = response.status.value
+        val text = response.bodyAsText()
+        if (status == 401 || status == 403) {
+            if (requireAuth) throw EchoError.LoginRequired.asException("YouTube Music auth expired ($status)")
+            throw EchoError.Network(status, "YouTube Music HTTP $status").asException()
+        }
+        if (status == 429) {
+            throw EchoError.RateLimited().asException()
+        }
+        if (status !in 200..299) {
+            throw EchoError.Network(status, "YouTube Music HTTP $status").asException()
+        }
+
+        val parsed = runCatching {
+            json.parseToJsonElement(text).jsonObject
+        }.getOrElse {
+            throw EchoError.Custom("invalid_json", "Invalid JSON from $endpoint: ${it.message}").asException()
+        }
+
+        // Refresh visitor data opportunistically
+        parsed.objOrNull("responseContext")?.strOrNull("visitorData")?.takeIf { it.isNotBlank() }?.let {
+            cachedVisitorData = it
+        }
+        return parsed
+    }
+
+    suspend fun postPlayer(
+        videoId: String,
+        client: SpoofClient,
+    ): JsonObject {
+        val cookie = getCookie()
+        val visitor = ensureVisitorData()
+        val payload = buildJsonObject {
+            put("context", client.buildClientContext(visitor, hl(), gl()))
+            put("videoId", videoId)
+            put("contentCheckOk", true)
+            put("racyCheckOk", true)
+        }
+        val base = if (client == SpoofClient.WEB_REMIX) YTM_API_BASE else YT_API_BASE
+        val url = "$base/player?prettyPrint=false"
+        val response = http.post(url) {
+            contentType(ContentType.Application.Json)
+            header("User-Agent", client.userAgent)
+            header("Origin", client.origin)
+            header("Referer", "${client.origin}/watch?v=$videoId")
+            header("X-YouTube-Client-Name", client.clientNumber)
+            header("X-YouTube-Client-Version", client.clientVersion)
+            if (!visitor.isNullOrBlank()) {
+                header("X-Goog-Visitor-Id", visitor)
+            }
+            if (cookie != null && CookieParser.hasValidSapisid(cookie) && client.isWebClient) {
+                header("Cookie", cookie)
+                CookieParser.generateDynamicAuthHeader(cookie, client.origin)?.let {
+                    header("Authorization", it)
+                }
+                header("X-Goog-AuthUser", "0")
+            }
+            setBody(payload.toString())
+        }
+        val text = response.bodyAsText()
+        if (response.status.value !in 200..299) {
+            log.warn("player($videoId) via ${client.id} returned HTTP ${response.status.value}")
+            throw EchoError.Network(response.status.value, "player HTTP ${response.status.value}").asException()
+        }
+        return json.parseToJsonElement(text).jsonObject
+    }
+
+    suspend fun browse(
+        browseId: String? = null,
+        params: String? = null,
+        continuation: String? = null,
+        requireAuth: Boolean = false,
+    ): JsonObject = postYtm(
+        endpoint = "browse",
+        body = buildJsonObject {
+            if (!browseId.isNullOrBlank()) put("browseId", browseId)
+            if (!params.isNullOrBlank()) put("params", params)
+        },
+        continuation = continuation,
+        requireAuth = requireAuth,
+    )
+
+    suspend fun search(
+        query: String,
+        params: String? = null,
+        continuation: String? = null,
+    ): JsonObject = postYtm(
+        endpoint = "search",
+        body = buildJsonObject {
+            if (continuation.isNullOrBlank()) {
+                put("query", query)
+                if (!params.isNullOrBlank()) put("params", params)
+            }
+        },
+        continuation = continuation,
+    )
+
+    suspend fun searchSuggestions(query: String): JsonObject = postYtm(
+        endpoint = "music/get_search_suggestions",
+        body = buildJsonObject { put("input", query) },
+    )
+
+    suspend fun next(
+        videoId: String? = null,
+        playlistId: String? = null,
+        continuation: String? = null,
+    ): JsonObject = postYtm(
+        endpoint = "next",
+        body = buildJsonObject {
+            if (!videoId.isNullOrBlank()) put("videoId", videoId)
+            if (!playlistId.isNullOrBlank()) put("playlistId", playlistId)
+            put("isAudioOnly", true)
+            put("tunerSettingValue", "AUTOMIX_SETTING_NORMAL")
+        },
+        continuation = continuation,
+    )
+
+    suspend fun setLike(videoId: String, liked: Boolean) {
+        val path = if (liked) "like/like" else "like/removelike"
+        postYtm(
+            endpoint = path,
+            body = buildJsonObject {
+                put("target", buildJsonObject { put("videoId", videoId) })
+            },
+            requireAuth = true,
+        )
+    }
+
+    suspend fun setDislike(videoId: String, disliked: Boolean) {
+        val path = if (disliked) "like/dislike" else "like/removelike"
+        postYtm(
+            endpoint = path,
+            body = buildJsonObject {
+                put("target", buildJsonObject { put("videoId", videoId) })
+            },
+            requireAuth = true,
+        )
+    }
+
+    suspend fun setPlaylistLike(playlistId: String, liked: Boolean) {
+        val path = if (liked) "like/like" else "like/removelike"
+        postYtm(
+            endpoint = path,
+            body = buildJsonObject {
+                put("target", buildJsonObject { put("playlistId", playlistId) })
+            },
+            requireAuth = true,
+        )
+    }
+
+    suspend fun setSubscribe(channelId: String, subscribe: Boolean) {
+        val path = if (subscribe) "subscription/subscribe" else "subscription/unsubscribe"
+        postYtm(
+            endpoint = path,
+            body = buildJsonObject {
+                put("channelIds", kotlinx.serialization.json.buildJsonArray {
+                    add(JsonPrimitive(channelId))
+                })
+            },
+            requireAuth = true,
+        )
+    }
+
+    suspend fun createPlaylist(title: String, description: String?): JsonObject = postYtm(
+        endpoint = "playlist/create",
+        body = buildJsonObject {
+            put("title", title)
+            if (!description.isNullOrBlank()) put("description", description)
+            put("privacyStatus", "PRIVATE")
+        },
+        requireAuth = true,
+    )
+
+    suspend fun deletePlaylist(playlistId: String) {
+        postYtm(
+            endpoint = "playlist/delete",
+            body = buildJsonObject { put("playlistId", playlistId.removePrefix("VL")) },
+            requireAuth = true,
+        )
+    }
+
+    suspend fun editPlaylist(playlistId: String, actions: List<JsonObject>) {
+        postYtm(
+            endpoint = "browse/edit_playlist",
+            body = buildJsonObject {
+                put("playlistId", playlistId.removePrefix("VL"))
+                put("actions", kotlinx.serialization.json.buildJsonArray {
+                    actions.forEach { add(it) }
+                })
+            },
+            requireAuth = true,
+        )
+    }
+
+    suspend fun fetchAccountInfo(): Pair<String, String>? {
+        val resp = runCatching {
+            postYtm("account/account_menu", buildJsonObject {}, requireAuth = true)
+        }.getOrNull() ?: return null
+        val header = resp.arrOrNull("actions")
+            ?.firstOrNull()
+            ?.objOrNull()
+            ?.objOrNull("openPopupAction")
+            ?.objOrNull("popup")
+            ?.objOrNull("multiPageMenuRenderer")
+            ?.objOrNull("header")
+            ?.objOrNull("activeAccountHeaderRenderer")
+            ?: return null
+        val name = header.objOrNull("accountName")?.joinedRuns() ?: "YouTube Music User"
+        val avatar = header.objOrNull("accountPhoto")?.bestThumbnailUrl(highQuality = true).orEmpty()
+        return name to avatar
+    }
+
+    suspend fun fetchLrcLib(
+        title: String,
+        artist: String?,
+        durationMs: Long?,
+    ): JsonObject? = runCatching {
+        val url = buildString {
+            append("https://lrclib.net/api/get?track_name=")
+            append(title.encodeURLParameter())
+            if (!artist.isNullOrBlank()) {
+                append("&artist_name=")
+                append(artist.encodeURLParameter())
+            }
+            if (durationMs != null && durationMs > 0) {
+                append("&duration=")
+                append(durationMs / 1000L)
+            }
+        }
+        val resp = http.get(url) { header("User-Agent", "Echo/2.0") }
+        if (resp.status.value != 200) return@runCatching null
+        json.parseToJsonElement(resp.bodyAsText()).jsonObject
+    }.getOrNull()
+}
