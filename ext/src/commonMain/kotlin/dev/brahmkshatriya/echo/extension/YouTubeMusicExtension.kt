@@ -91,7 +91,8 @@ val youtubeMusic = extension {
         }
     }
 
-    val likedIds = mutableSetOf<String>()
+    val likedTrackIds = mutableSetOf<String>()
+    val savedContainerIds = mutableSetOf<String>()
     val followedIds = mutableSetOf<String>()
     var likesHydrated = false
     var followsHydrated = false
@@ -113,21 +114,26 @@ val youtubeMusic = extension {
         if (likesHydrated || !api.isLoggedIn()) return
         likesHydrated = true
         runCatching {
-            val songs = api.browse(browseId = "FEmusic_liked_videos", requireAuth = true)
-            likedIds.addAll(collectMediaIds(InnertubeParsers.parseFeedPage(songs, highQuality.value).items))
+            val likedResp = api.browse(browseId = "VLLM", requireAuth = true)
+            val likedTracks = InnertubeParsers.parsePlaylistHeaderAndTracks(
+                likedResp,
+                Playlist(id = "VLLM", title = "Liked Music"),
+                highQuality.value,
+            ).second.items
+            likedTrackIds.addAll(likedTracks.map { it.id })
         }
         runCatching {
             val pls = api.browse(browseId = "FEmusic_liked_playlists", requireAuth = true)
             collectMediaIds(InnertubeParsers.parseFeedPage(pls, highQuality.value).items).forEach { id ->
-                likedIds.add(id)
-                likedIds.add(id.removePrefix("VL"))
+                savedContainerIds.add(id)
+                savedContainerIds.add(id.removePrefix("VL"))
             }
         }
         runCatching {
             val albums = api.browse(browseId = "FEmusic_liked_albums", requireAuth = true)
             collectMediaIds(InnertubeParsers.parseFeedPage(albums, highQuality.value).items).forEach { id ->
-                likedIds.add(id)
-                likedIds.add(id.removePrefix("MPLA"))
+                savedContainerIds.add(id)
+                savedContainerIds.add(id.removePrefix("MPLA"))
             }
         }
     }
@@ -149,7 +155,8 @@ val youtubeMusic = extension {
         onAccountChanged { account ->
             if (account == null) {
                 api.setCookie(null)
-                likedIds.clear()
+                likedTrackIds.clear()
+                savedContainerIds.clear()
                 followedIds.clear()
                 likesHydrated = false
                 followsHydrated = false
@@ -259,16 +266,20 @@ val youtubeMusic = extension {
                     includeSectionHeaders = browseId == "FEmusic_history",
                 )
                 when (browseId) {
-                    "FEmusic_liked_videos" -> likedIds.addAll(collectMediaIds(page.items))
                     "FEmusic_liked_playlists" -> collectMediaIds(page.items).forEach { id ->
-                        likedIds.add(id)
-                        likedIds.add(id.removePrefix("VL"))
+                        savedContainerIds.add(id)
+                        savedContainerIds.add(id.removePrefix("VL"))
                     }
                     "FEmusic_liked_albums" -> collectMediaIds(page.items).forEach { id ->
-                        likedIds.add(id)
-                        likedIds.add(id.removePrefix("MPLA"))
+                        savedContainerIds.add(id)
+                        savedContainerIds.add(id.removePrefix("MPLA"))
                     }
-                    "FEmusic_library_corpus_track_artists" -> followedIds.addAll(collectMediaIds(page.items))
+                    "FEmusic_library_corpus_track_artists",
+                    "FEmusic_library_corpus_artists",
+                    -> collectMediaIds(page.items).forEach { id ->
+                        followedIds.add(id)
+                        followedIds.add(id.removePrefix("MPLA"))
+                    }
                 }
                 page
             }
@@ -821,45 +832,75 @@ val youtubeMusic = extension {
         like {
             check { item ->
                 ensureLikesHydrated()
-                item.id in likedIds || item.id.removePrefix("VL") in likedIds || item.id.removePrefix("MPLA") in likedIds
+                when (item) {
+                    is Track -> item.id in likedTrackIds
+                    is Playlist -> item.id in savedContainerIds || item.id.removePrefix("VL") in savedContainerIds
+                    is Album -> item.id in savedContainerIds || item.id.removePrefix("MPLA") in savedContainerIds
+                    else -> false
+                }
             }
             set { item, liked ->
                 when (item) {
-                    is Track -> api.setLike(item.id, liked)
-                    is Playlist -> api.setPlaylistLike(item.id.removePrefix("VL"), liked)
-                    is Album -> api.setPlaylistLike(resolveAlbumPlaylistId(item), liked)
+                    is Track -> {
+                        api.setLike(item.id, liked)
+                        if (liked) likedTrackIds.add(item.id) else likedTrackIds.remove(item.id)
+                    }
+                    is Playlist -> {
+                        api.setPlaylistLike(item.id.removePrefix("VL"), liked)
+                        if (liked) {
+                            savedContainerIds.add(item.id)
+                            savedContainerIds.add(item.id.removePrefix("VL"))
+                        } else {
+                            savedContainerIds.remove(item.id)
+                            savedContainerIds.remove(item.id.removePrefix("VL"))
+                        }
+                    }
+                    is Album -> {
+                        api.setPlaylistLike(resolveAlbumPlaylistId(item), liked)
+                        if (liked) {
+                            savedContainerIds.add(item.id)
+                            savedContainerIds.add(item.id.removePrefix("MPLA"))
+                        } else {
+                            savedContainerIds.remove(item.id)
+                            savedContainerIds.remove(item.id.removePrefix("MPLA"))
+                        }
+                    }
                     else -> throw EchoError.NotSupported.asException()
-                }
-                if (liked) {
-                    likedIds.add(item.id)
-                    if (item is Playlist) likedIds.add(item.id.removePrefix("VL"))
-                    if (item is Album) likedIds.add(item.id.removePrefix("MPLA"))
-                } else {
-                    likedIds.remove(item.id)
-                    if (item is Playlist) likedIds.remove(item.id.removePrefix("VL"))
-                    if (item is Album) likedIds.remove(item.id.removePrefix("MPLA"))
                 }
             }
         }
         save {
             check { item ->
                 ensureLikesHydrated()
-                item.id in likedIds || item.id.removePrefix("VL") in likedIds || item.id.removePrefix("MPLA") in likedIds
+                when (item) {
+                    is Playlist -> item.id in savedContainerIds || item.id.removePrefix("VL") in savedContainerIds
+                    is Album -> item.id in savedContainerIds || item.id.removePrefix("MPLA") in savedContainerIds
+                    else -> false
+                }
             }
             set { item, saved ->
                 when (item) {
-                    is Playlist -> api.setPlaylistLike(item.id.removePrefix("VL"), saved)
-                    is Album -> api.setPlaylistLike(resolveAlbumPlaylistId(item), saved)
+                    is Playlist -> {
+                        api.setPlaylistLike(item.id.removePrefix("VL"), saved)
+                        if (saved) {
+                            savedContainerIds.add(item.id)
+                            savedContainerIds.add(item.id.removePrefix("VL"))
+                        } else {
+                            savedContainerIds.remove(item.id)
+                            savedContainerIds.remove(item.id.removePrefix("VL"))
+                        }
+                    }
+                    is Album -> {
+                        api.setPlaylistLike(resolveAlbumPlaylistId(item), saved)
+                        if (saved) {
+                            savedContainerIds.add(item.id)
+                            savedContainerIds.add(item.id.removePrefix("MPLA"))
+                        } else {
+                            savedContainerIds.remove(item.id)
+                            savedContainerIds.remove(item.id.removePrefix("MPLA"))
+                        }
+                    }
                     else -> throw EchoError.NotSupported.asException()
-                }
-                if (saved) {
-                    likedIds.add(item.id)
-                    if (item is Playlist) likedIds.add(item.id.removePrefix("VL"))
-                    if (item is Album) likedIds.add(item.id.removePrefix("MPLA"))
-                } else {
-                    likedIds.remove(item.id)
-                    if (item is Playlist) likedIds.remove(item.id.removePrefix("VL"))
-                    if (item is Album) likedIds.remove(item.id.removePrefix("MPLA"))
                 }
             }
         }

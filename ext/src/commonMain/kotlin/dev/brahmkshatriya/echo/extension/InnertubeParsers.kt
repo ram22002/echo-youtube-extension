@@ -152,6 +152,8 @@ internal object InnertubeParsers {
         Tab("songs", "Songs", mapOf("browseId" to "FEmusic_liked_videos")),
         Tab("albums", "Albums", mapOf("browseId" to "FEmusic_liked_albums")),
         Tab("artists", "Artists", mapOf("browseId" to "FEmusic_library_corpus_track_artists")),
+        Tab("subscriptions", "Subscriptions", mapOf("browseId" to "FEmusic_library_corpus_artists")),
+        Tab("podcasts", "Podcasts", mapOf("browseId" to "FEmusic_library_non_music_audio_list")),
         Tab("history", "History", mapOf("browseId" to "FEmusic_history")),
     )
 
