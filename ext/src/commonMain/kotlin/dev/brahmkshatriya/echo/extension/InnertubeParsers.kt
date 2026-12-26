@@ -52,7 +52,7 @@ internal fun JsonObject.joinedRuns(): String? {
     return text.takeIf { it.isNotBlank() }
 }
 
-internal fun JsonObject.bestThumbnailUrl(highQuality: Boolean): String? {
+internal fun JsonObject.bestThumbnailUrl(highQuality: Boolean, maxSize: Int = 544): String? {
     fun JsonObject.extractThumbArray(): JsonArray? =
         objOrNull("musicThumbnailRenderer")?.objOrNull("thumbnail")?.arrOrNull("thumbnails")
             ?: objOrNull("croppedSquareThumbnailRenderer")?.objOrNull("thumbnail")?.arrOrNull("thumbnails")
@@ -71,10 +71,10 @@ internal fun JsonObject.bestThumbnailUrl(highQuality: Boolean): String? {
         thumbs.firstOrNull()
     }
     val url = chosen?.objOrNull()?.strOrNull("url") ?: return null
-    return normalizeThumbUrl(url, highQuality)
+    return normalizeThumbUrl(url, highQuality, maxSize)
 }
 
-internal fun normalizeThumbUrl(raw: String, highQuality: Boolean): String {
+internal fun normalizeThumbUrl(raw: String, highQuality: Boolean, maxSize: Int = 544): String {
     val url = if (raw.startsWith("//")) "https:$raw" else raw
     if (highQuality && "googleusercontent.com" in url) {
         val eqIdx = url.lastIndexOf('=')
@@ -82,8 +82,8 @@ internal fun normalizeThumbUrl(raw: String, highQuality: Boolean): String {
             val suffix = url.substring(eqIdx + 1)
             val currentWidth = Regex("""w(\d+)""").find(suffix)?.groupValues?.get(1)?.toIntOrNull() ?: 0
             // Never downgrade high-res wide artist banners (e.g. w2880-h1200-p-l90-rj)
-            if (currentWidth < 1200) {
-                return url.substring(0, eqIdx) + "=w1200-h1200-l90-rj"
+            if (currentWidth < maxSize) {
+                return url.substring(0, eqIdx) + "=w$maxSize-h$maxSize-l90-rj"
             }
         }
     }
@@ -95,6 +95,13 @@ internal fun normalizeThumbUrl(raw: String, highQuality: Boolean): String {
     }
     return url
 }
+
+private fun ImageSource.upscale(highQuality: Boolean, maxSize: Int = 1200): ImageSource =
+    if (this is ImageSource.Url && highQuality) {
+        copy(url = normalizeThumbUrl(url, highQuality = true, maxSize = maxSize))
+    } else {
+        this
+    }
 
 internal fun parseDurationMs(text: String?): Long? {
     if (text.isNullOrBlank()) return null
@@ -873,8 +880,8 @@ internal object InnertubeParsers {
         val title = details?.strOrNull("title") ?: fallback.title
         val author = details?.strOrNull("author")
         val channelId = details?.strOrNull("channelId")
-        val cover = details?.objOrNull("thumbnail")?.bestThumbnailUrl(highQuality)?.toImageSource()
-            ?: fallback.cover
+        val cover = details?.objOrNull("thumbnail")?.bestThumbnailUrl(highQuality, maxSize = 1200)?.toImageSource()
+            ?: fallback.cover?.upscale(highQuality, 1200)
         val artists = fallback.artists.ifEmpty {
             parseSubtitleMeta(null, fallback.subtitle).artists.ifEmpty {
                 cleanAuthorName(author)?.let { clean ->
@@ -952,7 +959,8 @@ internal object InnertubeParsers {
         val desc = header?.objOrNull("description")
             ?.objOrNull("musicDescriptionShelfRenderer")
             ?.objOrNull("description")?.joinedRuns() ?: fallback.description
-        val cover = header?.bestThumbnailUrl(highQuality)?.toImageSource() ?: fallback.cover
+        val cover = header?.bestThumbnailUrl(highQuality, maxSize = 1200)?.toImageSource()
+            ?: fallback.cover?.upscale(highQuality, 1200)
         val year = header?.objOrNull("subtitle")?.arrOrNull("runs")
             ?.mapNotNull { it.objOrNull()?.strOrNull("text")?.trim()?.toIntOrNull() }
             ?.firstOrNull { it in 1900..2100 }
@@ -996,7 +1004,8 @@ internal object InnertubeParsers {
 
         val title = header?.objOrNull("title")?.joinedRuns() ?: fallback.title
         val subtitle = header?.objOrNull("subtitle")?.joinedRuns() ?: fallback.subtitle
-        val cover = header?.bestThumbnailUrl(highQuality)?.toImageSource() ?: fallback.cover
+        val cover = header?.bestThumbnailUrl(highQuality, maxSize = 1200)?.toImageSource()
+            ?: fallback.cover?.upscale(highQuality, 1200)
         val playlist = fallback.copy(
             title = title,
             subtitle = subtitle,
@@ -1036,10 +1045,10 @@ internal object InnertubeParsers {
             ?: return fallback
         val name = header.objOrNull("title")?.joinedRuns() ?: fallback.name
         val bio = header.objOrNull("description")?.joinedRuns() ?: fallback.bio
-        val banner = header.bestThumbnailUrl(highQuality)?.toImageSource()
+        val banner = header.bestThumbnailUrl(highQuality, maxSize = 1200)?.toImageSource()
         // Keep the crisp square avatar from Search/Home/Library for the circular cover;
         // musicImmersiveHeaderRenderer.thumbnail is a wide 2.4:1 banner (2880x1200) that zooms in inside a circle.
-        val cover = fallback.cover ?: banner
+        val cover = fallback.cover?.upscale(highQuality, 1200) ?: banner
         val background = banner ?: fallback.background
         val playWatch = header.objOrNull("playButton")
             ?.objOrNull("buttonRenderer")

@@ -29,7 +29,7 @@ val youtubeMusic = extension {
         key = "high_quality",
         title = "High Thumbnail Quality",
         default = true,
-        summary = "Use high-resolution thumbnails (uses slightly more data).",
+        summary = "On: original full-res artwork. Off: low-res thumbnails (Data Saver).",
     )
     val enableVideo by settings.switch(
         key = "enable_video",
