@@ -19,6 +19,7 @@ internal enum class SpoofClient(
     val deviceModel: String? = null,
     val osName: String? = null,
     val osVersion: String? = null,
+    val androidSdkVersion: Int? = null,
     val origin: String = "https://www.youtube.com",
     val clientNumber: String = "1",
     val isWebClient: Boolean = false,
@@ -37,17 +38,31 @@ internal enum class SpoofClient(
         origin = "https://www.youtube.com",
         clientNumber = "101",
     ),
+    ANDROID_VR(
+        id = "android_vr",
+        displayName = "Android VR (Oculus Quest)",
+        clientName = "ANDROID_VR",
+        clientVersion = "1.62.27",
+        userAgent = "com.google.android.apps.youtube.vr.oculus/1.62.27 (Linux; U; Android 12L; eureka-user Build/SQ3A.220605.009.A1) gzip",
+        deviceMake = "Oculus",
+        deviceModel = "Quest 3",
+        osName = "Android",
+        osVersion = "12L",
+        androidSdkVersion = 32,
+        origin = "https://www.youtube.com",
+        clientNumber = "28",
+    ),
     IOS(
         id = "ios",
         displayName = "iOS",
         clientName = "IOS",
-        clientVersion = "19.34.2",
-        userAgent = "com.google.ios.youtube/19.34.2 (iPhone16,2; U; CPU iOS 17_5_1 like Mac OS X; en_US)",
+        clientVersion = "20.10.4",
+        userAgent = "com.google.ios.youtube/20.10.4 (iPhone16,2; U; CPU iOS 18_3_2 like Mac OS X;)",
         platform = "MOBILE",
         deviceMake = "Apple",
         deviceModel = "iPhone16,2",
         osName = "iOS",
-        osVersion = "17.5.1.21F90",
+        osVersion = "18.3.2.22D82",
         origin = "https://www.youtube.com",
         clientNumber = "5",
     ),
@@ -142,6 +157,7 @@ internal enum class SpoofClient(
             deviceModel?.let { put("deviceModel", it) }
             osName?.let { put("osName", it) }
             osVersion?.let { put("osVersion", it) }
+            androidSdkVersion?.let { put("androidSdkVersion", it) }
             put("hl", hl)
             put("gl", gl)
             if (!visitorId.isNullOrBlank()) {
@@ -153,13 +169,14 @@ internal enum class SpoofClient(
     companion object {
         val defaultCascade: List<SpoofClient> = listOf(
             VISIONOS,
+            ANDROID_VR,
+            IOS,
             TV_CURRENT,
             TV_DOWNGRADED,
             TV,
             MWEB,
             WEB_EMBEDDED,
             WEB_REMIX,
-            IOS,
         )
 
         fun fromId(id: String?): SpoofClient? =

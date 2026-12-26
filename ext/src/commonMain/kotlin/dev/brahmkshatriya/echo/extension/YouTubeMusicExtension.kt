@@ -350,11 +350,23 @@ val youtubeMusic = extension {
     }
 
     // ── Tracks & Streams ─────────────────────────────────────────────────────
-    val trackCache = LinkedHashMap<String, Track>()
+    val trackCacheTtlMs = 25L * 60L * 1000L
+    val trackCacheMaxEntries = 64
+    val trackCache = LinkedHashMap<String, Pair<Track, Long>>()
     tracks {
         load { partial ->
             val cacheKey = "${partial.id}|${enableVideo.value}|${spoofClientSetting.value}"
-            trackCache[cacheKey]?.let { return@load it }
+            val nowMs = kotlin.time.Clock.System.now().toEpochMilliseconds()
+            trackCache[cacheKey]?.let { (cached, expiresAt) ->
+                if (nowMs < expiresAt) {
+                    // Refresh recency (move to end)
+                    trackCache.remove(cacheKey)
+                    trackCache[cacheKey] = cached to expiresAt
+                    return@load cached
+                } else {
+                    trackCache.remove(cacheKey)
+                }
+            }
             var lastError: Throwable? = null
             for (client in clientOrder()) {
                 val playerJson = runCatching { api.postPlayer(partial.id, client) }
@@ -367,10 +379,10 @@ val youtubeMusic = extension {
                     enableVideo = enableVideo.value,
                 )
                 if (loaded.streamables.isNotEmpty()) {
-                    if (trackCache.size >= 20) {
+                    if (trackCache.size >= trackCacheMaxEntries) {
                         trackCache.remove(trackCache.keys.first())
                     }
-                    trackCache[cacheKey] = loaded
+                    trackCache[cacheKey] = loaded to (nowMs + trackCacheTtlMs)
                     return@load loaded
                 }
             }

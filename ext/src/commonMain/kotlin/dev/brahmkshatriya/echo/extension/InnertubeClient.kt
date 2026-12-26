@@ -161,7 +161,7 @@ internal class InnertubeClient(
         client: SpoofClient,
     ): JsonObject {
         val cookie = getCookie()
-        val visitor = ensureVisitorData()
+        val visitor = cachedVisitorData
         val payload = buildJsonObject {
             put("context", client.buildClientContext(visitor, hl(), gl()))
             put("videoId", videoId)
@@ -194,7 +194,11 @@ internal class InnertubeClient(
             log.warn("player($videoId) via ${client.id} returned HTTP ${response.status.value}")
             throw EchoError.Network(response.status.value, "player HTTP ${response.status.value}").asException()
         }
-        return json.parseToJsonElement(text).jsonObject
+        val parsed = json.parseToJsonElement(text).jsonObject
+        parsed.objOrNull("responseContext")?.strOrNull("visitorData")?.takeIf { it.isNotBlank() }?.let {
+            cachedVisitorData = it
+        }
+        return parsed
     }
 
     suspend fun browse(
