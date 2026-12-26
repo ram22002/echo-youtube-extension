@@ -377,6 +377,61 @@ internal object InnertubeParsers {
         return out
     }
 
+    private data class SubtitleMeta(
+        val artists: List<Artist>,
+        val album: Album?,
+        val durationMs: Long?,
+    )
+
+    private val nonArtistSubtitleTokens = Regex(
+        """(?i)^\s*(song|video|album|playlist|single|ep|podcast|episode|\d+(\.\d+)?[kmb]?\s*(plays?|views?|monthly\s+audience|subscribers?)|\d{1,2}:\d{2}(:\d{2})?|\d{4})\s*$""",
+    )
+
+    private fun parseSubtitleMeta(runs: JsonArray?, subtitle: String? = null): SubtitleMeta {
+        val artists = mutableListOf<Artist>()
+        var album: Album? = null
+        var durationMs: Long? = null
+        runs?.forEach { runEl ->
+            val run = runEl.objOrNull() ?: return@forEach
+            val text = run.strOrNull("text")?.trim() ?: return@forEach
+            if (text.isEmpty() || text == "•" || text == "," || text == "&") return@forEach
+            val browse = run.objOrNull("navigationEndpoint")?.objOrNull("browseEndpoint")
+            val bid = browse?.strOrNull("browseId")
+            val pageType = browse?.objOrNull("browseEndpointContextSupportedConfigs")
+                ?.objOrNull("browseEndpointContextMusicConfig")
+                ?.strOrNull("pageType")
+            when {
+                bid != null && (pageType == "MUSIC_PAGE_TYPE_ARTIST" || pageType == "MUSIC_PAGE_TYPE_USER_CHANNEL") ->
+                    artists.add(Artist(id = bid, name = text))
+                bid != null && pageType == "MUSIC_PAGE_TYPE_ALBUM" ->
+                    album = Album(id = bid, title = text)
+                durationMs == null && ':' in text ->
+                    durationMs = parseDurationMs(text)
+            }
+        }
+        // Home/two-row cards often omit browseEndpoint links on artist names (e.g. "Bintu Pabra • 4.1M plays")
+        if (artists.isEmpty() && !subtitle.isNullOrBlank()) {
+            val parts = subtitle.split('•').map { it.trim() }.filter { it.isNotEmpty() }
+            val candidate = parts.firstOrNull { !nonArtistSubtitleTokens.matches(it) }
+            if (!candidate.isNullOrBlank()) {
+                candidate.split(Regex("""\s*[,&]\s*"""))
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() && !nonArtistSubtitleTokens.matches(it) }
+                    .forEach { name -> artists.add(Artist(id = name, name = name)) }
+            }
+        }
+        return SubtitleMeta(artists, album, durationMs)
+    }
+
+    private fun cleanAuthorName(raw: String?): String? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val withoutTopic = trimmed.replace(Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE), "").trim()
+        if (withoutTopic.isEmpty() || withoutTopic.equals("Release", ignoreCase = true) ||
+            withoutTopic.equals("Various Artists", ignoreCase = true)
+        ) return null
+        return withoutTopic
+    }
+
     private fun parseResponsiveItem(r: JsonObject, highQuality: Boolean): MediaItem? {
         val flexCols = r.arrOrNull("flexColumns") ?: return null
         val titleCol = flexCols.getOrNull(0)?.objOrNull()
@@ -408,27 +463,10 @@ internal object InnertubeParsers {
                 ?.objOrNull("watchEndpoint")
                 ?.strOrNull("videoId")
 
-        val artists = mutableListOf<Artist>()
-        var album: Album? = null
-        var durationMs: Long? = null
-        subtitleRuns?.forEach { runEl ->
-            val run = runEl.objOrNull() ?: return@forEach
-            val text = run.strOrNull("text")?.trim() ?: return@forEach
-            if (text.isEmpty() || text == "•" || text == "," || text == "&") return@forEach
-            val browse = run.objOrNull("navigationEndpoint")?.objOrNull("browseEndpoint")
-            val bid = browse?.strOrNull("browseId")
-            val pageType = browse?.objOrNull("browseEndpointContextSupportedConfigs")
-                ?.objOrNull("browseEndpointContextMusicConfig")
-                ?.strOrNull("pageType")
-            when {
-                bid != null && (pageType == "MUSIC_PAGE_TYPE_ARTIST" || pageType == "MUSIC_PAGE_TYPE_USER_CHANNEL") ->
-                    artists.add(Artist(id = bid, name = text))
-                bid != null && pageType == "MUSIC_PAGE_TYPE_ALBUM" ->
-                    album = Album(id = bid, title = text)
-                durationMs == null && ':' in text ->
-                    durationMs = parseDurationMs(text)
-            }
-        }
+        val meta = parseSubtitleMeta(subtitleRuns, subtitle)
+        val artists = meta.artists
+        val album = meta.album
+        var durationMs = meta.durationMs
         // Fallback duration from fixedColumns
         if (durationMs == null) {
             r.arrOrNull("fixedColumns")?.firstOrNull()?.objOrNull()
@@ -453,12 +491,14 @@ internal object InnertubeParsers {
 
         val nav = r.objOrNull("navigationEndpoint")
             ?: titleCol.arrOrNull("runs")?.firstOrNull()?.objOrNull()?.objOrNull("navigationEndpoint")
-        return parseNavEndpointAsMedia(nav, title, cover, subtitle, isExplicit)
+        return parseNavEndpointAsMedia(nav, title, cover, subtitle, isExplicit, artists)
     }
 
     private fun parseTwoRowItem(r: JsonObject, highQuality: Boolean): MediaItem? {
         val title = r.objOrNull("title")?.joinedRuns() ?: return null
-        val subtitle = r.objOrNull("subtitle")?.joinedRuns()
+        val subtitleObj = r.objOrNull("subtitle")
+        val subtitle = subtitleObj?.joinedRuns()
+        val meta = parseSubtitleMeta(subtitleObj?.arrOrNull("runs"), subtitle)
         val cover = r.bestThumbnailUrl(highQuality)?.toImageSource()
         val nav = r.objOrNull("navigationEndpoint")
         val isExplicit = r.arrOrNull("subtitleBadges")?.any { badge ->
@@ -467,7 +507,7 @@ internal object InnertubeParsers {
                 ?.objOrNull("icon")
                 ?.strOrNull("iconType") == "MUSIC_EXPLICIT_BADGE"
         } == true
-        return parseNavEndpointAsMedia(nav, title, cover, subtitle, isExplicit)
+        return parseNavEndpointAsMedia(nav, title, cover, subtitle, isExplicit, meta.artists)
     }
 
     private fun parseNavEndpointAsMedia(
@@ -476,6 +516,7 @@ internal object InnertubeParsers {
         cover: ImageSource?,
         subtitle: String?,
         isExplicit: Boolean = false,
+        artists: List<Artist> = emptyList(),
     ): MediaItem? {
         if (nav == null || title.isNullOrBlank()) return null
         nav.objOrNull("watchEndpoint")?.strOrNull("videoId")?.let { vid ->
@@ -484,6 +525,7 @@ internal object InnertubeParsers {
                 title = title,
                 subtitle = subtitle,
                 cover = cover,
+                artists = artists,
                 isExplicit = isExplicit,
                 actions = trackActions,
             )
@@ -610,8 +652,11 @@ internal object InnertubeParsers {
         val cover = details?.objOrNull("thumbnail")?.bestThumbnailUrl(highQuality)?.toImageSource()
             ?: fallback.cover
         val artists = fallback.artists.ifEmpty {
-            if (!author.isNullOrBlank()) listOf(Artist(id = channelId ?: author, name = author))
-            else emptyList()
+            parseSubtitleMeta(null, fallback.subtitle).artists.ifEmpty {
+                cleanAuthorName(author)?.let { clean ->
+                    listOf(Artist(id = channelId ?: clean, name = clean))
+                } ?: emptyList()
+            }
         }
 
         val description = details?.strOrNull("shortDescription")?.takeIf { it.isNotBlank() }
@@ -766,7 +811,9 @@ internal object InnertubeParsers {
             val r = el.objOrNull()?.objOrNull("playlistPanelVideoRenderer") ?: return@mapNotNull null
             val vid = r.strOrNull("videoId") ?: return@mapNotNull null
             val title = r.objOrNull("title")?.joinedRuns() ?: return@mapNotNull null
+            val bylineObj = r.objOrNull("longBylineText") ?: r.objOrNull("shortBylineText")
             val subtitle = r.objOrNull("shortBylineText")?.joinedRuns()
+            val meta = parseSubtitleMeta(bylineObj?.arrOrNull("runs"), subtitle)
             val cover = r.bestThumbnailUrl(highQuality)?.toImageSource()
             val dur = parseDurationMs(r.objOrNull("lengthText")?.joinedRuns())
             Track(
@@ -774,6 +821,8 @@ internal object InnertubeParsers {
                 title = title,
                 subtitle = subtitle,
                 cover = cover,
+                artists = meta.artists,
+                album = meta.album,
                 durationMs = dur,
                 actions = trackActions,
             )
