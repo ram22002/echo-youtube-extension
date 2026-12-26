@@ -13,6 +13,7 @@ import dev.brahmkshatriya.echo.models.FormField
 import dev.brahmkshatriya.echo.models.Lyrics
 import dev.brahmkshatriya.echo.models.Playlist
 import dev.brahmkshatriya.echo.models.Radio
+import dev.brahmkshatriya.echo.models.StandardFeedItem
 import dev.brahmkshatriya.echo.models.Track
 import dev.brahmkshatriya.echo.models.WebProfile
 import dev.brahmkshatriya.echo.models.asException
@@ -238,6 +239,34 @@ val youtubeMusic = extension {
         stream { _, streamable ->
             InnertubeParsers.streamableToMedia(streamable)
                 ?: throw EchoError.NotSupported.asException("Missing stream URL for ${streamable.id}")
+        }
+        feed { track ->
+            page { _, cursor ->
+                if (!cursor.isNullOrBlank()) {
+                    val resp = api.browse(continuation = cursor)
+                    return@page InnertubeParsers.parseFeedPage(resp, highQuality.value)
+                }
+                val nextResp = api.next(videoId = track.id)
+                val relatedId = InnertubeParsers.extractRelatedBrowseId(nextResp)
+                if (!relatedId.isNullOrBlank()) {
+                    val browseResp = api.browse(browseId = relatedId)
+                    val parsed = InnertubeParsers.parseFeedPage(browseResp, highQuality.value)
+                    if (parsed.items.isNotEmpty()) return@page parsed
+                }
+                // Fallback to Up Next queue so the track info page still shows related songs
+                val upNext = InnertubeParsers.parseRadioTracks(nextResp, highQuality.value)
+                if (upNext.items.isNotEmpty()) {
+                    listOf(
+                        StandardFeedItem.TrackList(
+                            id = "up_next_${track.id}",
+                            title = "Up Next",
+                            tracks = upNext.items,
+                        ),
+                    ).toFeedPage()
+                } else {
+                    emptyList<StandardFeedItem>().toFeedPage()
+                }
+            }
         }
     }
 

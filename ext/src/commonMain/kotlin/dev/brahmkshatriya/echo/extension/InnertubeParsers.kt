@@ -224,6 +224,12 @@ internal object InnertubeParsers {
                 parseSections(sectionList.arrOrNull("contents"), highQuality, items)
                 if (nextCursor == null) nextCursor = extractContinuation(sectionList)
             }
+        } else {
+            // Related / sub-feed browse responses return sectionListRenderer directly under contents
+            response.objOrNull("contents")?.objOrNull("sectionListRenderer")?.let { sectionList ->
+                parseSections(sectionList.arrOrNull("contents"), highQuality, items)
+                nextCursor = extractContinuation(sectionList)
+            }
         }
 
         return items.toFeedPage(
@@ -608,15 +614,33 @@ internal object InnertubeParsers {
             else emptyList()
         }
 
+        val description = details?.strOrNull("shortDescription")?.takeIf { it.isNotBlank() }
+            ?: fallback.description
+        val releaseDate = playerJson.objOrNull("microformat")
+            ?.objOrNull("playerMicroformatRenderer")
+            ?.let { it.strOrNull("publishDate") ?: it.strOrNull("uploadDate") }
+            ?.let(::parseIsoDate)
+            ?: fallback.releaseDate
+
         return fallback.copy(
             title = title,
+            description = description,
             cover = cover,
             artists = artists,
             durationMs = durationMs,
             plays = details?.strOrNull("viewCount")?.toLongOrNull() ?: fallback.plays,
+            releaseDate = releaseDate,
             streamables = sorted,
             actions = trackActions,
         )
+    }
+
+    private fun parseIsoDate(raw: String): PartialDate? {
+        val parts = raw.substringBefore('T').split('-')
+        val year = parts.getOrNull(0)?.toIntOrNull()?.takeIf { it in 1900..2100 } ?: return null
+        val month = parts.getOrNull(1)?.toIntOrNull()?.takeIf { it in 1..12 }
+        val day = if (month != null) parts.getOrNull(2)?.toIntOrNull()?.takeIf { it in 1..31 } else null
+        return PartialDate(year = year, month = month, day = day)
     }
 
     fun streamableToMedia(streamable: Streamable): StreamMedia? {
@@ -757,17 +781,18 @@ internal object InnertubeParsers {
         return tracks.toFeedPage(nextCursor = extractContinuation(queue))
     }
 
-    fun extractLyricsBrowseId(nextResponse: JsonObject): String? {
+    private fun extractWatchNextTabBrowseId(nextResponse: JsonObject, tabTitle: String): String? {
         val tabs = nextResponse.objOrNull("contents")
             ?.objOrNull("singleColumnMusicWatchNextResultsRenderer")
             ?.objOrNull("tabbedRenderer")
             ?.objOrNull("watchNextTabbedResultsRenderer")
             ?.arrOrNull("tabs")
             ?: return null
+        val target = tabTitle.lowercase()
         for (tabEl in tabs) {
             val tab = tabEl.objOrNull()?.objOrNull("tabRenderer") ?: continue
             val title = tab.strOrNull("title")?.lowercase() ?: continue
-            if (title == "lyrics") {
+            if (title == target) {
                 return tab.objOrNull("endpoint")
                     ?.objOrNull("browseEndpoint")
                     ?.strOrNull("browseId")
@@ -775,6 +800,12 @@ internal object InnertubeParsers {
         }
         return null
     }
+
+    fun extractLyricsBrowseId(nextResponse: JsonObject): String? =
+        extractWatchNextTabBrowseId(nextResponse, "lyrics")
+
+    fun extractRelatedBrowseId(nextResponse: JsonObject): String? =
+        extractWatchNextTabBrowseId(nextResponse, "related")
 
     fun parseYtmLyricsText(browseResponse: JsonObject): String? {
         val sections = browseResponse.objOrNull("contents")
