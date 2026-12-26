@@ -238,6 +238,7 @@ val youtubeMusic = extension {
                     resp,
                     highQuality.value,
                     flattenToVerticalList = browseId == "FEmusic_history",
+                    includeSectionHeaders = browseId == "FEmusic_history",
                 )
                 when (browseId) {
                     "FEmusic_liked_videos" -> likedIds.addAll(collectMediaIds(page.items))

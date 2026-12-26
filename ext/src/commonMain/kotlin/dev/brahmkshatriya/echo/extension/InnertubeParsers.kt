@@ -194,6 +194,7 @@ internal object InnertubeParsers {
         response: JsonObject,
         highQuality: Boolean,
         flattenToVerticalList: Boolean = false,
+        includeSectionHeaders: Boolean = false,
     ): FeedPage<StandardFeedItem> {
         val items = mutableListOf<StandardFeedItem>()
         var nextCursor: String? = null
@@ -203,7 +204,7 @@ internal object InnertubeParsers {
         if (contContents != null) {
             val sectionListCont = contContents.objOrNull("sectionListContinuation")
             if (sectionListCont != null) {
-                parseSections(sectionListCont.arrOrNull("contents"), highQuality, items, flattenToVerticalList)
+                parseSections(sectionListCont.arrOrNull("contents"), highQuality, items, flattenToVerticalList, includeSectionHeaders)
                 nextCursor = extractContinuation(sectionListCont)
                 return items.toFeedPage(nextCursor = nextCursor)
             }
@@ -238,13 +239,13 @@ internal object InnertubeParsers {
                     ?.objOrNull("sectionListRenderer")
                     ?: continue
 
-                parseSections(sectionList.arrOrNull("contents"), highQuality, items, flattenToVerticalList)
+                parseSections(sectionList.arrOrNull("contents"), highQuality, items, flattenToVerticalList, includeSectionHeaders)
                 if (nextCursor == null) nextCursor = extractContinuation(sectionList)
             }
         } else {
             // Related / sub-feed browse responses return sectionListRenderer directly under contents
             response.objOrNull("contents")?.objOrNull("sectionListRenderer")?.let { sectionList ->
-                parseSections(sectionList.arrOrNull("contents"), highQuality, items, flattenToVerticalList)
+                parseSections(sectionList.arrOrNull("contents"), highQuality, items, flattenToVerticalList, includeSectionHeaders)
                 nextCursor = extractContinuation(sectionList)
             }
         }
@@ -257,6 +258,7 @@ internal object InnertubeParsers {
         highQuality: Boolean,
         out: MutableList<StandardFeedItem>,
         flattenToVerticalList: Boolean = false,
+        includeSectionHeaders: Boolean = false,
     ) {
         if (contents == null) return
         for ((idx, el) in contents.withIndex()) {
@@ -341,6 +343,9 @@ internal object InnertubeParsers {
                 val items = parseShelfItems(shelf.arrOrNull("contents"), highQuality)
                 if (items.isNotEmpty()) {
                     if (flattenToVerticalList) {
+                        if (includeSectionHeaders && !title.isNullOrBlank()) {
+                            out.add(StandardFeedItem.Header(id = "hdr_${idx}_$title", title = title))
+                        }
                         items.forEach { out.add(StandardFeedItem.Media(it)) }
                     } else {
                         val allTracks = items.filterIsInstance<Track>()
@@ -458,7 +463,7 @@ internal object InnertubeParsers {
                 if (directMedia.isNotEmpty()) {
                     directMedia.forEach { out.add(StandardFeedItem.Media(it)) }
                 } else {
-                    parseSections(inner, highQuality, out, flattenToVerticalList)
+                    parseSections(inner, highQuality, out, flattenToVerticalList, includeSectionHeaders)
                 }
             }
         }
