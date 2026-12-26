@@ -19,6 +19,11 @@ import dev.brahmkshatriya.echo.models.WebProfile
 import dev.brahmkshatriya.echo.models.asException
 import dev.brahmkshatriya.echo.models.toFeedPage
 import dev.brahmkshatriya.echo.models.toImageSource
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 
@@ -356,43 +361,107 @@ val youtubeMusic = extension {
     val trackCacheTtlMs = 25L * 60L * 1000L
     val trackCacheMaxEntries = 64
     val trackCache = LinkedHashMap<String, Pair<Track, Long>>()
+    val inFlightTrackLocks = mutableMapOf<String, Mutex>()
+
+    fun getCachedTrack(cacheKey: String, nowMs: Long): Track? {
+        val entry = trackCache[cacheKey] ?: return null
+        val (cached, expiresAt) = entry
+        return if (nowMs < expiresAt) {
+            trackCache.remove(cacheKey)
+            trackCache[cacheKey] = cached to expiresAt
+            cached
+        } else {
+            trackCache.remove(cacheKey)
+            null
+        }
+    }
+
+    fun putCachedTrack(cacheKey: String, loaded: Track, nowMs: Long) {
+        if (trackCache.size >= trackCacheMaxEntries) {
+            trackCache.remove(trackCache.keys.first())
+        }
+        trackCache[cacheKey] = loaded to (nowMs + trackCacheTtlMs)
+    }
+
     tracks {
         load { partial ->
             val cacheKey = "${partial.id}|${enableVideo.value}|${spoofClientSetting.value}"
-            val nowMs = kotlin.time.Clock.System.now().toEpochMilliseconds()
-            trackCache[cacheKey]?.let { (cached, expiresAt) ->
-                if (nowMs < expiresAt) {
-                    // Refresh recency (move to end)
-                    trackCache.remove(cacheKey)
-                    trackCache[cacheKey] = cached to expiresAt
-                    return@load cached
-                } else {
-                    trackCache.remove(cacheKey)
-                }
-            }
-            var lastError: Throwable? = null
-            for (client in clientOrder()) {
-                val playerJson = runCatching { api.postPlayer(partial.id, client) }
-                    .onFailure { lastError = it }
-                    .getOrNull() ?: continue
-                val loaded = InnertubeParsers.parseTrackDetailsAndStreamables(
-                    playerJson = playerJson,
-                    fallback = partial,
-                    highQuality = highQuality.value,
-                    enableVideo = enableVideo.value,
-                )
-                if (loaded.streamables.isNotEmpty()) {
-                    if (trackCache.size >= trackCacheMaxEntries) {
-                        trackCache.remove(trackCache.keys.first())
+            val initialNow = kotlin.time.Clock.System.now().toEpochMilliseconds()
+            getCachedTrack(cacheKey, initialNow)?.let { return@load it }
+
+            // Single-flight lock so concurrent taps for the same track share one player request.
+            val lock = inFlightTrackLocks.getOrPut(cacheKey) { Mutex() }
+            try {
+                lock.withLock {
+                    val nowMs = kotlin.time.Clock.System.now().toEpochMilliseconds()
+                    getCachedTrack(cacheKey, nowMs)?.let { return@withLock it }
+
+                    val clients = clientOrder()
+                    var lastError: Throwable? = null
+                    val remaining = if (spoofClientSetting.value == "auto" && clients.size >= 2) {
+                        val fastLanes = listOf(SpoofClient.VISIONOS, SpoofClient.ANDROID_VR)
+                        val raced = coroutineScope {
+                            val winner = CompletableDeferred<Track>()
+                            val done = CompletableDeferred<Unit>()
+                            var pending = fastLanes.size
+                            val jobs = fastLanes.map { client ->
+                                launch {
+                                    val loaded = runCatching { api.postPlayer(partial.id, client) }
+                                        .onFailure { lastError = it }
+                                        .getOrNull()
+                                        ?.let {
+                                            InnertubeParsers.parseTrackDetailsAndStreamables(
+                                                playerJson = it,
+                                                fallback = partial,
+                                                highQuality = highQuality.value,
+                                                enableVideo = enableVideo.value,
+                                            )
+                                        }
+                                        ?.takeIf { it.streamables.isNotEmpty() }
+                                    if (loaded != null && winner.complete(loaded)) {
+                                        done.complete(Unit)
+                                    } else {
+                                        pending -= 1
+                                        if (pending <= 0) done.complete(Unit)
+                                    }
+                                }
+                            }
+                            done.await()
+                            jobs.forEach { it.cancel() }
+                            if (winner.isCompleted) winner.await() else null
+                        }
+                        if (raced != null) {
+                            putCachedTrack(cacheKey, raced, nowMs)
+                            return@withLock raced
+                        }
+                        clients.filterNot { it in fastLanes }
+                    } else {
+                        clients
                     }
-                    trackCache[cacheKey] = loaded to (nowMs + trackCacheTtlMs)
-                    return@load loaded
+
+                    for (client in remaining) {
+                        val playerJson = runCatching { api.postPlayer(partial.id, client) }
+                            .onFailure { lastError = it }
+                            .getOrNull() ?: continue
+                        val loaded = InnertubeParsers.parseTrackDetailsAndStreamables(
+                            playerJson = playerJson,
+                            fallback = partial,
+                            highQuality = highQuality.value,
+                            enableVideo = enableVideo.value,
+                        )
+                        if (loaded.streamables.isNotEmpty()) {
+                            putCachedTrack(cacheKey, loaded, nowMs)
+                            return@withLock loaded
+                        }
+                    }
+                    if (lastError != null) {
+                        this@extension.log.warn("All spoof clients failed for ${partial.id}: ${lastError.message}")
+                    }
+                    throw EchoError.Network(message = "No playable direct/HLS stream found for ${partial.id}").asException()
                 }
+            } finally {
+                if (!lock.isLocked) inFlightTrackLocks.remove(cacheKey)
             }
-            if (lastError != null) {
-                this@extension.log.warn("All spoof clients failed for ${partial.id}: ${lastError.message}")
-            }
-            throw EchoError.Network(message = "No playable direct/HLS stream found for ${partial.id}").asException()
         }
         stream { _, streamable ->
             InnertubeParsers.streamableToMedia(streamable)
