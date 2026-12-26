@@ -263,13 +263,11 @@ internal object InnertubeParsers {
             val obj = el.objOrNull() ?: continue
 
             obj.objOrNull("musicCarouselShelfRenderer")?.let { shelf ->
-                val title = shelf.objOrNull("header")
+                val header = shelf.objOrNull("header")
                     ?.objOrNull("musicCarouselShelfBasicHeaderRenderer")
-                    ?.objOrNull("title")
-                    ?.joinedRuns()
-                val moreBrowse = shelf.objOrNull("header")
-                    ?.objOrNull("musicCarouselShelfBasicHeaderRenderer")
-                    ?.objOrNull("moreContentButton")
+                val title = header?.objOrNull("title")?.joinedRuns()
+                val subtitle = header?.objOrNull("strapline")?.joinedRuns()
+                val moreBrowse = header?.objOrNull("moreContentButton")
                     ?.objOrNull("buttonRenderer")
                     ?.objOrNull("navigationEndpoint")
                     ?.objOrNull("browseEndpoint")
@@ -288,7 +286,8 @@ internal object InnertubeParsers {
                         StandardFeedItem.Categories(
                             id = "cats_${idx}_${title.orEmpty()}",
                             title = title.orEmpty(),
-                            layout = StandardFeedItem.Layout.Grid,
+                            subtitle = subtitle,
+                            layout = StandardFeedItem.Layout.Horizontal,
                             categories = categories,
                             more = moreRef,
                         ),
@@ -307,6 +306,7 @@ internal object InnertubeParsers {
                                 StandardFeedItem.TrackList(
                                     id = "tracks_${idx}_$title",
                                     title = title,
+                                    subtitle = subtitle,
                                     tracks = allTracks,
                                     more = moreRef,
                                 ),
@@ -316,6 +316,7 @@ internal object InnertubeParsers {
                                 StandardFeedItem.Section(
                                     id = "carousel_${idx}_${title.orEmpty()}",
                                     title = title.orEmpty(),
+                                    subtitle = subtitle,
                                     items = items,
                                     more = moreRef,
                                 ),
@@ -327,6 +328,7 @@ internal object InnertubeParsers {
 
             obj.objOrNull("musicShelfRenderer")?.let { shelf ->
                 val title = shelf.objOrNull("title")?.joinedRuns()
+                val subtitle = shelf.objOrNull("subtitle")?.joinedRuns()
                 val moreBrowse = shelf.objOrNull("bottomEndpoint")?.objOrNull("browseEndpoint")
                 val moreRef = moreBrowse?.strOrNull("browseId")?.let { bid ->
                     val params = moreBrowse.strOrNull("params")
@@ -347,6 +349,7 @@ internal object InnertubeParsers {
                                 StandardFeedItem.TrackList(
                                     id = "tracks_${idx}_$title",
                                     title = title.orEmpty(),
+                                    subtitle = subtitle,
                                     tracks = allTracks,
                                     more = moreRef,
                                 ),
@@ -356,6 +359,7 @@ internal object InnertubeParsers {
                                 StandardFeedItem.Section(
                                     id = "shelf_${idx}_$title",
                                     title = title.orEmpty(),
+                                    subtitle = subtitle,
                                     items = items,
                                     more = moreRef,
                                 ),
@@ -425,11 +429,14 @@ internal object InnertubeParsers {
 
             obj.objOrNull("musicCardShelfRenderer")?.let { card ->
                 val title = card.objOrNull("title")?.joinedRuns()
+                val subtitleObj = card.objOrNull("subtitle")
+                val subtitle = subtitleObj?.joinedRuns()
+                val meta = parseSubtitleMeta(subtitleObj?.arrOrNull("runs"), subtitle)
                 val cover = card.bestThumbnailUrl(highQuality)?.toImageSource()
                 val nav = card.objOrNull("title")
                     ?.arrOrNull("runs")?.firstOrNull()?.objOrNull()
                     ?.objOrNull("navigationEndpoint")
-                val topItem = parseNavEndpointAsMedia(nav, title, cover, card.objOrNull("subtitle")?.joinedRuns())
+                val topItem = parseNavEndpointAsMedia(nav, title, cover, subtitle, artists = meta.artists)
                 if (topItem != null) out.add(StandardFeedItem.Media(topItem))
                 val subItems = parseShelfItems(card.arrOrNull("contents"), highQuality)
                 if (subItems.isNotEmpty()) {
@@ -442,6 +449,16 @@ internal object InnertubeParsers {
                             items = subItems,
                         ),
                     )
+                }
+            }
+
+            // Search "All" tab wraps individual results (and nested shelves) inside itemSectionRenderer
+            obj.objOrNull("itemSectionRenderer")?.arrOrNull("contents")?.let { inner ->
+                val directMedia = parseShelfItems(inner, highQuality)
+                if (directMedia.isNotEmpty()) {
+                    directMedia.forEach { out.add(StandardFeedItem.Media(it)) }
+                } else {
+                    parseSections(inner, highQuality, out, flattenToVerticalList)
                 }
             }
         }
@@ -589,6 +606,18 @@ internal object InnertubeParsers {
         return withoutTopic
     }
 
+    private val viewCountToken = Regex(
+        """(?i)^\d+(\.\d+)?[kmb]?\s*(plays?|views?|monthly\s+audience|subscribers?)$""",
+    )
+
+    private fun stripViewCounts(subtitle: String?): String? {
+        if (subtitle.isNullOrBlank()) return subtitle
+        val filtered = subtitle.split('•')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() && !viewCountToken.matches(it) }
+        return filtered.joinToString(" • ").ifBlank { null }
+    }
+
     private fun parseResponsiveItem(r: JsonObject, highQuality: Boolean): MediaItem? {
         val flexCols = r.arrOrNull("flexColumns") ?: return null
         val titleCol = flexCols.getOrNull(0)?.objOrNull()
@@ -599,10 +628,12 @@ internal object InnertubeParsers {
             ?.objOrNull("musicResponsiveListItemFlexColumnRenderer")
             ?.objOrNull("text")
             ?.arrOrNull("runs")
-        val subtitle = flexCols.getOrNull(1)?.objOrNull()
-            ?.objOrNull("musicResponsiveListItemFlexColumnRenderer")
-            ?.objOrNull("text")
-            ?.joinedRuns()
+        val subtitle = stripViewCounts(
+            flexCols.getOrNull(1)?.objOrNull()
+                ?.objOrNull("musicResponsiveListItemFlexColumnRenderer")
+                ?.objOrNull("text")
+                ?.joinedRuns(),
+        )
         val cover = r.bestThumbnailUrl(highQuality)?.toImageSource()
         val isExplicit = r.arrOrNull("badges")?.any { badge ->
             badge.objOrNull()
@@ -654,8 +685,9 @@ internal object InnertubeParsers {
     private fun parseTwoRowItem(r: JsonObject, highQuality: Boolean): MediaItem? {
         val title = r.objOrNull("title")?.joinedRuns() ?: return null
         val subtitleObj = r.objOrNull("subtitle")
-        val subtitle = subtitleObj?.joinedRuns()
-        val meta = parseSubtitleMeta(subtitleObj?.arrOrNull("runs"), subtitle)
+        val rawSubtitle = subtitleObj?.joinedRuns()
+        val subtitle = stripViewCounts(rawSubtitle)
+        val meta = parseSubtitleMeta(subtitleObj?.arrOrNull("runs"), rawSubtitle)
         val cover = r.bestThumbnailUrl(highQuality)?.toImageSource()
         val nav = r.objOrNull("navigationEndpoint")
         val isExplicit = r.arrOrNull("subtitleBadges")?.any { badge ->

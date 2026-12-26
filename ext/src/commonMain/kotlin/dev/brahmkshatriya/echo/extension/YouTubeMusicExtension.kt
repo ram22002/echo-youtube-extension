@@ -234,7 +234,11 @@ val youtubeMusic = extension {
                 } else {
                     api.browse(browseId = browseId, requireAuth = true)
                 }
-                val page = InnertubeParsers.parseFeedPage(resp, highQuality.value)
+                val page = InnertubeParsers.parseFeedPage(
+                    resp,
+                    highQuality.value,
+                    flattenToVerticalList = browseId == "FEmusic_history",
+                )
                 when (browseId) {
                     "FEmusic_liked_videos" -> likedIds.addAll(collectMediaIds(page.items))
                     "FEmusic_liked_playlists" -> collectMediaIds(page.items).forEach { id ->
@@ -442,6 +446,17 @@ val youtubeMusic = extension {
                 api.browse(browseId = bid)
             }
             InnertubeParsers.parsePlaylistHeaderAndTracks(resp, playlist, highQuality.value).second
+        }
+        feed { playlist ->
+            page { _, cursor ->
+                val bid = if (playlist.id.startsWith("VL")) playlist.id else "VL${playlist.id}"
+                val resp = if (!cursor.isNullOrBlank()) {
+                    api.browse(continuation = cursor)
+                } else {
+                    api.browse(browseId = bid)
+                }
+                InnertubeParsers.parseFeedPage(resp, highQuality.value)
+            }
         }
         editing {
             create { title, description ->

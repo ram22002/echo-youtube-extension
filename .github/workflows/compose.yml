@@ -1,0 +1,67 @@
+name: Build Echo Compose (.ewasm)
+
+on:
+  push:
+    branches:
+      - compose
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout extension (compose)
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Checkout Echo Compose SDK
+        run: git clone --branch compose --depth 1 https://github.com/brahmkshatriya/echo.git /tmp/echo-compose
+
+      - name: Publish Echo Compose SDK to mavenLocal
+        run: |
+          chmod +x /tmp/echo-compose/gradlew
+          /tmp/echo-compose/gradlew -p /tmp/echo-compose \
+            :lib:publishJvmPublicationToMavenLocal \
+            :lib:publishWasmWasiPublicationToMavenLocal \
+            :lib:publishKotlinMultiplatformPublicationToMavenLocal \
+            :test:publishJvmPublicationToMavenLocal \
+            :test:publishWasmWasiPublicationToMavenLocal \
+            :test:publishKotlinMultiplatformPublicationToMavenLocal \
+            :host:publishJvmPublicationToMavenLocal \
+            :host:publishKotlinMultiplatformPublicationToMavenLocal \
+            --no-daemon
+          /tmp/echo-compose/gradlew -p /tmp/echo-compose/gradle-plugin \
+            publishToMavenLocal --no-daemon
+
+      - name: Build .ewasm package
+        run: |
+          chmod +x ./gradlew
+          ./gradlew :ext:echoPackage --no-daemon
+
+      - name: Prepare prerelease metadata
+        id: meta
+        run: |
+          SHORT_SHA=$(git rev-parse --short HEAD)
+          echo "tag=compose-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "name=YouTube Music Compose (compose-${SHORT_SHA})" >> "$GITHUB_OUTPUT"
+
+      - name: Upload prerelease asset
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: ${{ steps.meta.outputs.name }}
+          prerelease: true
+          make_latest: false
+          files: |
+            ext/build/echo/*.ewasm
+            ext/build/echo/manifest.json
+          body: |
+            Echo Compose (multiplatform Wasm/WASI `.ewasm`) prerelease built from branch `compose` (`${{ github.sha }}`).
