@@ -122,10 +122,10 @@ internal object InnertubeParsers {
 
     fun parseSearchTabs(): List<Tab> = listOf(
         Tab("all", "All"),
-        Tab("songs", "Songs", mapOf("params" to "EgWKAQIIAWoMEAMQBBAJEAoQBRAREBA%3D")),
-        Tab("videos", "Videos", mapOf("params" to "EgWKAQIQAWoMEAMQBBAJEAoQBRAREBA%3D")),
-        Tab("albums", "Albums", mapOf("params" to "EgWKAQIYAWoMEAMQBBAJEAoQBRAREBA%3D")),
-        Tab("artists", "Artists", mapOf("params" to "EgWKAQIgAWoMEAMQBBAJEAoQBRAREBA%3D")),
+        Tab("songs", "Songs", mapOf("params" to "EgWKAQIIAWoMEAMQBBAJEAoQBRAREBA=")),
+        Tab("videos", "Videos", mapOf("params" to "EgWKAQIQAWoMEAMQBBAJEAoQBRAREBA=")),
+        Tab("albums", "Albums", mapOf("params" to "EgWKAQIYAWoMEAMQBBAJEAoQBRAREBA=")),
+        Tab("artists", "Artists", mapOf("params" to "EgWKAQIgAWoMEAMQBBAJEAoQBRAREBA=")),
         Tab("playlists", "Playlists", mapOf("params" to "EgeKAQQoAEABagoQAxAEEAkQChAF")),
     )
 
@@ -134,6 +134,7 @@ internal object InnertubeParsers {
         Tab("songs", "Songs", mapOf("browseId" to "FEmusic_liked_videos")),
         Tab("albums", "Albums", mapOf("browseId" to "FEmusic_liked_albums")),
         Tab("artists", "Artists", mapOf("browseId" to "FEmusic_library_corpus_track_artists")),
+        Tab("history", "History", mapOf("browseId" to "FEmusic_history")),
     )
 
     fun parseQuickSearch(response: JsonObject): List<QuickSearchItem> {
@@ -159,20 +160,50 @@ internal object InnertubeParsers {
         return out
     }
 
+    fun parseHomeTabs(response: JsonObject): List<Tab> {
+        val tabs = mutableListOf<Tab>()
+        val sectionList = response.objOrNull("contents")
+            ?.objOrNull("singleColumnBrowseResultsRenderer")
+            ?.arrOrNull("tabs")
+            ?.firstOrNull()?.objOrNull()
+            ?.objOrNull("tabRenderer")
+            ?.objOrNull("content")
+            ?.objOrNull("sectionListRenderer")
+            ?: return emptyList()
+        val chipTabs = mutableListOf<Tab>()
+        sectionList.objOrNull("header")
+            ?.objOrNull("chipCloudRenderer")
+            ?.arrOrNull("chips")
+            ?.forEachIndexed { idx, chipEl ->
+                val chip = chipEl.objOrNull()?.objOrNull("chipCloudChipRenderer") ?: return@forEachIndexed
+                val label = chip.objOrNull("text")?.joinedRuns() ?: return@forEachIndexed
+                val params = chip.objOrNull("navigationEndpoint")
+                    ?.objOrNull("browseEndpoint")
+                    ?.strOrNull("params")
+                val extras = if (params != null) mapOf("params" to params) else emptyMap()
+                chipTabs.add(Tab(id = params ?: "chip_$idx", title = label, extras = extras))
+            }
+        if (chipTabs.isNotEmpty()) {
+            tabs.add(Tab(id = "all", title = "All"))
+            tabs.addAll(chipTabs)
+        }
+        return tabs
+    }
+
     fun parseFeedPage(
         response: JsonObject,
         highQuality: Boolean,
+        flattenToVerticalList: Boolean = false,
     ): FeedPage<StandardFeedItem> {
         val items = mutableListOf<StandardFeedItem>()
         var nextCursor: String? = null
-        val tabs = mutableListOf<Tab>()
 
         // Handle continuation responses directly
         val contContents = response.objOrNull("continuationContents")
         if (contContents != null) {
             val sectionListCont = contContents.objOrNull("sectionListContinuation")
             if (sectionListCont != null) {
-                parseSections(sectionListCont.arrOrNull("contents"), highQuality, items)
+                parseSections(sectionListCont.arrOrNull("contents"), highQuality, items, flattenToVerticalList)
                 nextCursor = extractContinuation(sectionListCont)
                 return items.toFeedPage(nextCursor = nextCursor)
             }
@@ -207,41 +238,25 @@ internal object InnertubeParsers {
                     ?.objOrNull("sectionListRenderer")
                     ?: continue
 
-                // Extract filter chips (e.g. Home mood chips) as tabs when present
-                sectionList.objOrNull("header")
-                    ?.objOrNull("chipCloudRenderer")
-                    ?.arrOrNull("chips")
-                    ?.forEachIndexed { idx, chipEl ->
-                        val chip = chipEl.objOrNull()?.objOrNull("chipCloudChipRenderer") ?: return@forEachIndexed
-                        val label = chip.objOrNull("text")?.joinedRuns() ?: return@forEachIndexed
-                        val params = chip.objOrNull("navigationEndpoint")
-                            ?.objOrNull("browseEndpoint")
-                            ?.strOrNull("params")
-                        val extras = if (params != null) mapOf("params" to params) else emptyMap()
-                        tabs.add(Tab(id = params ?: "chip_$idx", title = label, extras = extras))
-                    }
-
-                parseSections(sectionList.arrOrNull("contents"), highQuality, items)
+                parseSections(sectionList.arrOrNull("contents"), highQuality, items, flattenToVerticalList)
                 if (nextCursor == null) nextCursor = extractContinuation(sectionList)
             }
         } else {
             // Related / sub-feed browse responses return sectionListRenderer directly under contents
             response.objOrNull("contents")?.objOrNull("sectionListRenderer")?.let { sectionList ->
-                parseSections(sectionList.arrOrNull("contents"), highQuality, items)
+                parseSections(sectionList.arrOrNull("contents"), highQuality, items, flattenToVerticalList)
                 nextCursor = extractContinuation(sectionList)
             }
         }
 
-        return items.toFeedPage(
-            nextCursor = nextCursor,
-            tabs = tabs.takeIf { it.isNotEmpty() },
-        )
+        return items.toFeedPage(nextCursor = nextCursor)
     }
 
     private fun parseSections(
         contents: JsonArray?,
         highQuality: Boolean,
         out: MutableList<StandardFeedItem>,
+        flattenToVerticalList: Boolean = false,
     ) {
         if (contents == null) return
         for ((idx, el) in contents.withIndex()) {
@@ -266,16 +281,47 @@ internal object InnertubeParsers {
                         extras = if (params != null) mapOf("params" to params) else emptyMap(),
                     )
                 }
-                val items = parseShelfItems(shelf.arrOrNull("contents"), highQuality)
-                if (items.isNotEmpty()) {
+                val rawContents = shelf.arrOrNull("contents")
+                val categories = parseNavButtonCategories(rawContents)
+                if (categories.isNotEmpty()) {
                     out.add(
-                        StandardFeedItem.Section(
-                            id = "carousel_${idx}_${title.orEmpty()}",
+                        StandardFeedItem.Categories(
+                            id = "cats_${idx}_${title.orEmpty()}",
                             title = title.orEmpty(),
-                            items = items,
+                            layout = StandardFeedItem.Layout.Grid,
+                            categories = categories,
                             more = moreRef,
                         ),
                     )
+                } else {
+                    val items = parseShelfItems(rawContents, highQuality)
+                    if (items.isNotEmpty()) {
+                        val isListCarousel = rawContents?.any {
+                            val o = it.objOrNull()
+                            o?.objOrNull("musicResponsiveListItemRenderer") != null ||
+                                o?.objOrNull("musicMultiRowListItemRenderer") != null
+                        } == true
+                        val allTracks = items.filterIsInstance<Track>()
+                        if (isListCarousel && allTracks.size == items.size && !title.isNullOrBlank()) {
+                            out.add(
+                                StandardFeedItem.TrackList(
+                                    id = "tracks_${idx}_$title",
+                                    title = title,
+                                    tracks = allTracks,
+                                    more = moreRef,
+                                ),
+                            )
+                        } else {
+                            out.add(
+                                StandardFeedItem.Section(
+                                    id = "carousel_${idx}_${title.orEmpty()}",
+                                    title = title.orEmpty(),
+                                    items = items,
+                                    more = moreRef,
+                                ),
+                            )
+                        }
+                    }
                 }
             }
 
@@ -292,28 +338,39 @@ internal object InnertubeParsers {
                 }
                 val items = parseShelfItems(shelf.arrOrNull("contents"), highQuality)
                 if (items.isNotEmpty()) {
-                    val allTracks = items.filterIsInstance<Track>()
-                    if (allTracks.size == items.size && title != null) {
-                        out.add(
-                            StandardFeedItem.TrackList(
-                                id = "tracks_${idx}_$title",
-                                title = title.orEmpty(),
-                                tracks = allTracks,
-                                more = moreRef,
-                            ),
-                        )
-                    } else if (title != null) {
-                        out.add(
-                            StandardFeedItem.Section(
-                                id = "shelf_${idx}_$title",
-                                title = title.orEmpty(),
-                                items = items,
-                                more = moreRef,
-                            ),
-                        )
-                    } else {
+                    if (flattenToVerticalList) {
                         items.forEach { out.add(StandardFeedItem.Media(it)) }
+                    } else {
+                        val allTracks = items.filterIsInstance<Track>()
+                        if (allTracks.size == items.size && title != null) {
+                            out.add(
+                                StandardFeedItem.TrackList(
+                                    id = "tracks_${idx}_$title",
+                                    title = title.orEmpty(),
+                                    tracks = allTracks,
+                                    more = moreRef,
+                                ),
+                            )
+                        } else if (title != null) {
+                            out.add(
+                                StandardFeedItem.Section(
+                                    id = "shelf_${idx}_$title",
+                                    title = title.orEmpty(),
+                                    items = items,
+                                    more = moreRef,
+                                ),
+                            )
+                        } else {
+                            items.forEach { out.add(StandardFeedItem.Media(it)) }
+                        }
                     }
+                }
+            }
+
+            obj.objOrNull("musicPlaylistShelfRenderer")?.let { shelf ->
+                val items = parseShelfItems(shelf.arrOrNull("contents"), highQuality)
+                if (items.isNotEmpty()) {
+                    items.forEach { out.add(StandardFeedItem.Media(it)) }
                 }
             }
 
@@ -322,19 +379,47 @@ internal object InnertubeParsers {
                     ?.objOrNull("gridHeaderRenderer")
                     ?.objOrNull("title")
                     ?.joinedRuns()
-                val items = parseShelfItems(grid.arrOrNull("items"), highQuality)
-                if (items.isNotEmpty()) {
-                    if (title != null) {
-                        out.add(
-                            StandardFeedItem.Section(
-                                id = "grid_${idx}_$title",
-                                title = title.orEmpty(),
-                                items = items,
-                            ),
-                        )
-                    } else {
-                        items.forEach { out.add(StandardFeedItem.Media(it)) }
+                val rawItems = grid.arrOrNull("items")
+                val categories = parseNavButtonCategories(rawItems)
+                if (categories.isNotEmpty()) {
+                    out.add(
+                        StandardFeedItem.Categories(
+                            id = "grid_cats_${idx}_${title.orEmpty()}",
+                            title = title.orEmpty(),
+                            layout = StandardFeedItem.Layout.Grid,
+                            categories = categories,
+                        ),
+                    )
+                } else {
+                    val items = parseShelfItems(rawItems, highQuality)
+                    if (items.isNotEmpty()) {
+                        if (title != null) {
+                            out.add(
+                                StandardFeedItem.Section(
+                                    id = "grid_${idx}_$title",
+                                    title = title.orEmpty(),
+                                    layout = StandardFeedItem.Layout.Grid,
+                                    items = items,
+                                ),
+                            )
+                        } else {
+                            items.forEach { out.add(StandardFeedItem.Media(it)) }
+                        }
                     }
+                }
+            }
+
+            obj.objOrNull("musicDescriptionShelfRenderer")?.let { desc ->
+                val header = desc.objOrNull("header")?.joinedRuns().orEmpty().ifBlank { "About" }
+                val body = desc.objOrNull("description")?.joinedRuns()
+                if (!body.isNullOrBlank()) {
+                    out.add(
+                        StandardFeedItem.Header(
+                            id = "desc_${idx}_$header",
+                            title = header,
+                            subtitle = body,
+                        ),
+                    )
                 }
             }
 
@@ -362,6 +447,36 @@ internal object InnertubeParsers {
         }
     }
 
+    private fun parseNavButtonCategories(arr: JsonArray?): List<StandardFeedItem.Category> {
+        if (arr == null) return emptyList()
+        val out = mutableListOf<StandardFeedItem.Category>()
+        for ((idx, el) in arr.withIndex()) {
+            val btn = el.objOrNull()?.objOrNull("musicNavigationButtonRenderer") ?: continue
+            val text = btn.objOrNull("buttonText")?.joinedRuns() ?: continue
+            val browse = btn.objOrNull("clickCommand")?.objOrNull("browseEndpoint") ?: continue
+            val bid = browse.strOrNull("browseId") ?: continue
+            val params = browse.strOrNull("params")
+            val stripe = btn.objOrNull("solid")?.longOrNull("leftStripeColor")
+            val hexColor = stripe?.let {
+                val rgb = (it and 0xFFFFFFL).toInt()
+                "#" + rgb.toString(16).padStart(6, '0').uppercase()
+            }
+            out.add(
+                StandardFeedItem.Category(
+                    id = params ?: "${bid}_$idx",
+                    title = text,
+                    backgroundColor = hexColor,
+                    feed = FeedRef(
+                        id = bid,
+                        title = text,
+                        extras = if (params != null) mapOf("params" to params) else emptyMap(),
+                    ),
+                ),
+            )
+        }
+        return out
+    }
+
     private fun parseShelfItems(arr: JsonArray?, highQuality: Boolean): List<MediaItem> {
         if (arr == null) return emptyList()
         val out = mutableListOf<MediaItem>()
@@ -373,8 +488,50 @@ internal object InnertubeParsers {
             obj.objOrNull("musicTwoRowItemRenderer")?.let { r ->
                 parseTwoRowItem(r, highQuality)?.let { out.add(it) }
             }
+            obj.objOrNull("musicMultiRowListItemRenderer")?.let { r ->
+                parseMultiRowItem(r, highQuality)?.let { out.add(it) }
+            }
         }
         return out
+    }
+
+    private fun parseMultiRowItem(r: JsonObject, highQuality: Boolean): MediaItem? {
+        val title = r.objOrNull("title")?.joinedRuns() ?: return null
+        val showTitle = r.objOrNull("secondTitle")?.joinedRuns()
+        val metaSub = r.objOrNull("subtitle")?.joinedRuns()
+        val subtitle = listOfNotNull(showTitle, metaSub).joinToString(" • ").ifBlank { null }
+        val description = r.objOrNull("description")?.joinedRuns()
+        val cover = r.bestThumbnailUrl(highQuality)?.toImageSource()
+        val videoId = r.objOrNull("onTap")?.objOrNull("watchEndpoint")?.strOrNull("videoId")
+            ?: r.objOrNull("overlay")
+                ?.objOrNull("musicItemThumbnailOverlayRenderer")
+                ?.objOrNull("content")
+                ?.objOrNull("musicPlayButtonRenderer")
+                ?.objOrNull("playNavigationEndpoint")
+                ?.objOrNull("watchEndpoint")
+                ?.strOrNull("videoId")
+        val showBrowseId = r.objOrNull("secondTitle")
+            ?.arrOrNull("runs")?.firstOrNull()?.objOrNull()
+            ?.objOrNull("navigationEndpoint")?.objOrNull("browseEndpoint")
+            ?.strOrNull("browseId")
+        val showAlbum = if (!showBrowseId.isNullOrBlank() && !showTitle.isNullOrBlank()) {
+            Album(id = showBrowseId, title = showTitle)
+        } else null
+
+        if (!videoId.isNullOrBlank()) {
+            return Track(
+                id = videoId,
+                title = title,
+                type = Track.Type.Podcast,
+                subtitle = subtitle,
+                description = description,
+                cover = cover,
+                album = showAlbum,
+                actions = trackActions,
+            )
+        }
+        val nav = r.objOrNull("onTap") ?: r.objOrNull("navigationEndpoint")
+        return parseNavEndpointAsMedia(nav, title, cover, subtitle)
     }
 
     private data class SubtitleMeta(
@@ -551,7 +708,7 @@ internal object InnertubeParsers {
                 cover = cover,
                 actions = artistActions,
             )
-            "MUSIC_PAGE_TYPE_PLAYLIST" -> Playlist(
+            "MUSIC_PAGE_TYPE_PLAYLIST", "MUSIC_PAGE_TYPE_PODCAST_SHOW_DETAIL_PAGE" -> Playlist(
                 id = bid,
                 title = title,
                 subtitle = subtitle,
@@ -561,7 +718,7 @@ internal object InnertubeParsers {
             else -> when {
                 bid.startsWith("MPREb_") -> Album(id = bid, title = title, subtitle = subtitle, cover = cover, actions = containerActions)
                 bid.startsWith("UC") -> Artist(id = bid, name = title, subtitle = subtitle, cover = cover, actions = artistActions)
-                bid.startsWith("VL") || bid.startsWith("PL") || bid.startsWith("OLAK") ->
+                bid.startsWith("VL") || bid.startsWith("PL") || bid.startsWith("OLAK") || bid.startsWith("MPSP") ->
                     Playlist(id = bid, title = title, subtitle = subtitle, cover = cover, actions = containerActions)
                 else -> null
             }
@@ -583,6 +740,15 @@ internal object InnertubeParsers {
         val adaptive = streaming?.arrOrNull("adaptiveFormats").orEmpty()
         val progressive = streaming?.arrOrNull("formats").orEmpty()
 
+        // Find best audio-only stream so adaptive video-only streams can be merged with audio
+        val bestAudio = adaptive
+            .mapNotNull { it.objOrNull() }
+            .filter { f -> f.strOrNull("url") != null && f.strOrNull("mimeType")?.startsWith("audio/") == true }
+            .maxByOrNull { f -> f.intOrNull("averageBitrate") ?: f.intOrNull("bitrate") ?: 0 }
+        val bestAudioUrl = bestAudio?.strOrNull("url")
+        val bestAudioMime = bestAudio?.strOrNull("mimeType")?.substringBefore(';')?.trim()
+
+        val adaptiveSet = adaptive.toSet()
         for (el in adaptive + progressive) {
             val f = el.objOrNull() ?: continue
             val itag = f.intOrNull("itag") ?: continue
@@ -590,6 +756,8 @@ internal object InnertubeParsers {
             val url = f.strOrNull("url") ?: continue // skip cipher-only formats on Wasm (no Rhino)
             val isAudio = mimeRaw.startsWith("audio/")
             if (!isAudio && !enableVideo) continue
+            val isAdaptiveVideoOnly = !isAudio && el in adaptiveSet
+            if (isAdaptiveVideoOnly && bestAudioUrl == null) continue
             val bitrate = f.intOrNull("averageBitrate") ?: f.intOrNull("bitrate") ?: 0
             val mime = mimeRaw.substringBefore(';').trim()
             val codec = mimeRaw.substringAfter("codecs=", "").trim('"', ' ').ifBlank { null }
@@ -621,6 +789,10 @@ internal object InnertubeParsers {
                         put("itag", itag.toString())
                         put("isVideo", (!isAudio).toString())
                         if (codec != null) put("codec", codec)
+                        if (isAdaptiveVideoOnly && bestAudioUrl != null) {
+                            put("audioUrl", bestAudioUrl)
+                            if (bestAudioMime != null) put("audioMime", bestAudioMime)
+                        }
                     },
                 ),
             )
@@ -692,11 +864,20 @@ internal object InnertubeParsers {
         val url = streamable.extras["url"]?.takeIf { it.isNotBlank() } ?: return null
         val isHls = streamable.extras["hls"] == "true"
         val isVideo = streamable.extras["isVideo"] == "true" || streamable.kind == Streamable.Kind.Video
-        return url.toStreamMedia(
+        val videoOrAudio = url.toStreamMedia(
             format = if (isHls) StreamMedia.Http.Format.Hls else StreamMedia.Http.Format.Auto,
             mimeType = streamable.mimeType,
             isVideo = isVideo,
         )
+        val pairedAudioUrl = streamable.extras["audioUrl"]?.takeIf { it.isNotBlank() }
+        return if (isVideo && pairedAudioUrl != null) {
+            StreamMedia.Merged(
+                audio = pairedAudioUrl.toStreamMedia(mimeType = streamable.extras["audioMime"]),
+                video = videoOrAudio,
+            )
+        } else {
+            videoOrAudio
+        }
     }
 
     // ── Album / Artist / Playlist / Radio parsing ─────────────────────────────

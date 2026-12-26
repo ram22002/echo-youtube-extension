@@ -153,13 +153,13 @@ internal enum class SpoofClient(
     companion object {
         val defaultCascade: List<SpoofClient> = listOf(
             VISIONOS,
-            IOS,
             TV_CURRENT,
             TV_DOWNGRADED,
             TV,
             MWEB,
             WEB_EMBEDDED,
             WEB_REMIX,
+            IOS,
         )
 
         fun fromId(id: String?): SpoofClient? =

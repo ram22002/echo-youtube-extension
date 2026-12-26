@@ -23,6 +23,9 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
 
+import kotlin.random.Random
+import kotlin.time.Clock
+
 internal const val YTM_ORIGIN = "https://music.youtube.com"
 internal const val YTM_API_BASE = "https://music.youtube.com/youtubei/v1"
 internal const val YT_API_BASE = "https://www.youtube.com/youtubei/v1"
@@ -255,17 +258,6 @@ internal class InnertubeClient(
         )
     }
 
-    suspend fun setDislike(videoId: String, disliked: Boolean) {
-        val path = if (disliked) "like/dislike" else "like/removelike"
-        postYtm(
-            endpoint = path,
-            body = buildJsonObject {
-                put("target", buildJsonObject { put("videoId", videoId) })
-            },
-            requireAuth = true,
-        )
-    }
-
     suspend fun setPlaylistLike(playlistId: String, liked: Boolean) {
         val path = if (liked) "like/like" else "like/removelike"
         postYtm(
@@ -318,6 +310,88 @@ internal class InnertubeClient(
                 })
             },
             requireAuth = true,
+        )
+    }
+
+    private data class PlaybackTrackingSession(
+        val videoId: String,
+        val cpn: String,
+        val playbackUrl: String?,
+        val watchtimeUrl: String?,
+    )
+
+    private var activeTracking: PlaybackTrackingSession? = null
+
+    private fun generateCpn(): String {
+        val chars = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_"
+        return buildString(16) { repeat(16) { append(chars[Random.nextInt(chars.length)]) } }
+    }
+
+    private suspend fun sendTrackingGet(baseUrl: String, params: Map<String, String>) {
+        val cookie = getCookie()?.takeIf { CookieParser.hasValidSapisid(it) } ?: return
+        val eventTime = Clock.System.now().toEpochMilliseconds().toString()
+        val url = buildString {
+            append(baseUrl.replace("https://s.youtube.com", YTM_ORIGIN))
+            var sep = if ('?' in baseUrl) '&' else '?'
+            for ((k, v) in params) {
+                append(sep).append(k).append('=').append(v.encodeURLParameter())
+                sep = '&'
+            }
+        }
+        val unused = runCatching {
+            http.get(url) {
+                header("User-Agent", SpoofClient.WEB_REMIX.userAgent)
+                header("Origin", YTM_ORIGIN)
+                header("Referer", "$YTM_ORIGIN/")
+                header("X-YouTube-Client-Name", SpoofClient.WEB_REMIX.clientNumber)
+                header("X-YouTube-Client-Version", SpoofClient.WEB_REMIX.clientVersion)
+                header("X-Goog-Event-Time", eventTime)
+                header("X-Goog-Request-Time", eventTime)
+                header("Cookie", cookie)
+                CookieParser.generateDynamicAuthHeader(cookie, YTM_ORIGIN)?.let {
+                    header("Authorization", it)
+                }
+                header("X-Goog-AuthUser", "0")
+            }
+        }
+        if (unused.isFailure) {
+            log.debug("Tracking ping failed: ${unused.exceptionOrNull()?.message}")
+        }
+    }
+
+    suspend fun reportPlaybackStart(videoId: String) {
+        if (!isLoggedIn() || videoId.isBlank()) return
+        val cpn = generateCpn()
+        val playerResp = runCatching {
+            postYtm(
+                endpoint = "player",
+                body = buildJsonObject {
+                    put("videoId", videoId)
+                    put("cpn", cpn)
+                    put("contentCheckOk", true)
+                    put("racyCheckOk", true)
+                },
+                requireAuth = true,
+            )
+        }.getOrNull() ?: return
+        val tracking = playerResp.objOrNull("playbackTracking") ?: return
+        val playbackUrl = tracking.objOrNull("videostatsPlaybackUrl")?.strOrNull("baseUrl")
+        val watchtimeUrl = tracking.objOrNull("videostatsWatchtimeUrl")?.strOrNull("baseUrl")
+        val session = PlaybackTrackingSession(videoId, cpn, playbackUrl, watchtimeUrl)
+        activeTracking = session
+        playbackUrl?.let {
+            sendTrackingGet(it, mapOf("ver" to "2", "c" to "WEB_REMIX", "cpn" to cpn))
+        }
+    }
+
+    suspend fun reportPlaybackWatchtime(videoId: String, positionMs: Long) {
+        if (!isLoggedIn() || videoId.isBlank()) return
+        val session = activeTracking?.takeIf { it.videoId == videoId } ?: return
+        val watchtimeUrl = session.watchtimeUrl ?: return
+        val et = (positionMs / 1000.0).coerceAtLeast(1.0).toString()
+        sendTrackingGet(
+            watchtimeUrl,
+            mapOf("ver" to "2", "c" to "WEB_REMIX", "cpn" to session.cpn, "st" to "0", "et" to et),
         )
     }
 

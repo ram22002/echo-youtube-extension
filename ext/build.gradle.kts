@@ -13,6 +13,7 @@ echoExtensionRepo {
     extension("youtube_music") {
         name.set("YouTube Music")
         description.set("YouTube Music extension for Echo Compose (multiplatform Wasm/WASI).")
+        icon.set("icon.png")
         tags.addAll("music", "youtube", "lyrics")
 
         permissions {

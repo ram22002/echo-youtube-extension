@@ -59,6 +59,12 @@ val youtubeMusic = extension {
         hint = "en",
         summary = "Two-letter language code for YouTube Music responses.",
     )
+    val sendBackToGoogle by settings.switch(
+        key = "send_back_to_google",
+        title = "Sync Listening History",
+        default = true,
+        summary = "Report played songs to your YouTube Music history when signed in.",
+    )
 
     val api = InnertubeClient(
         http = http,
@@ -77,11 +83,58 @@ val youtubeMusic = extension {
         }
     }
 
+    val likedIds = mutableSetOf<String>()
+    val followedIds = mutableSetOf<String>()
+    var likesHydrated = false
+    var followsHydrated = false
+
+    fun collectMediaIds(items: List<StandardFeedItem>): Set<String> {
+        val out = mutableSetOf<String>()
+        for (item in items) {
+            when (item) {
+                is StandardFeedItem.Media -> out.add(item.item.id)
+                is StandardFeedItem.Section -> item.items.forEach { out.add(it.id) }
+                is StandardFeedItem.TrackList -> item.tracks.forEach { out.add(it.id) }
+                else -> {}
+            }
+        }
+        return out
+    }
+
+    suspend fun ensureLikesHydrated() {
+        if (likesHydrated || !api.isLoggedIn()) return
+        likesHydrated = true
+        runCatching {
+            val songs = api.browse(browseId = "FEmusic_liked_videos", requireAuth = true)
+            likedIds.addAll(collectMediaIds(InnertubeParsers.parseFeedPage(songs, highQuality.value).items))
+        }
+        runCatching {
+            val pls = api.browse(browseId = "FEmusic_liked_playlists", requireAuth = true)
+            collectMediaIds(InnertubeParsers.parseFeedPage(pls, highQuality.value).items).forEach { id ->
+                likedIds.add(id)
+                likedIds.add(id.removePrefix("VL"))
+            }
+        }
+    }
+
+    suspend fun ensureFollowsHydrated() {
+        if (followsHydrated || !api.isLoggedIn()) return
+        followsHydrated = true
+        runCatching {
+            val artists = api.browse(browseId = "FEmusic_library_corpus_track_artists", requireAuth = true)
+            followedIds.addAll(collectMediaIds(InnertubeParsers.parseFeedPage(artists, highQuality.value).items))
+        }
+    }
+
     // ── Auth ─────────────────────────────────────────────────────────────────
     auth {
         onAccountChanged { account ->
             if (account == null) {
                 api.setCookie(null)
+                likedIds.clear()
+                followedIds.clear()
+                likesHydrated = false
+                followsHydrated = false
             }
         }
         webLogin(
@@ -144,15 +197,25 @@ val youtubeMusic = extension {
     }
 
     // ── Home ─────────────────────────────────────────────────────────────────
+    var cachedInitialHome: kotlinx.serialization.json.JsonObject? = null
     home {
         feed {
+            tabs {
+                val resp = api.browse(browseId = "FEmusic_home")
+                cachedInitialHome = resp
+                InnertubeParsers.parseHomeTabs(resp)
+            }
             page { tab, cursor ->
-                val resp = if (!cursor.isNullOrBlank()) {
-                    api.browse(continuation = cursor)
-                } else {
-                    api.browse(
+                val resp = when {
+                    !cursor.isNullOrBlank() -> api.browse(continuation = cursor)
+                    tab == null || tab.id == "all" -> {
+                        val reused = cachedInitialHome
+                        cachedInitialHome = null
+                        reused ?: api.browse(browseId = "FEmusic_home")
+                    }
+                    else -> api.browse(
                         browseId = "FEmusic_home",
-                        params = tab?.extras?.get("params"),
+                        params = tab.extras["params"],
                     )
                 }
                 InnertubeParsers.parseFeedPage(resp, highQuality.value)
@@ -171,7 +234,34 @@ val youtubeMusic = extension {
                 } else {
                     api.browse(browseId = browseId, requireAuth = true)
                 }
-                InnertubeParsers.parseFeedPage(resp, highQuality.value)
+                val page = InnertubeParsers.parseFeedPage(resp, highQuality.value)
+                when (browseId) {
+                    "FEmusic_liked_videos" -> likedIds.addAll(collectMediaIds(page.items))
+                    "FEmusic_liked_playlists" -> collectMediaIds(page.items).forEach { id ->
+                        likedIds.add(id)
+                        likedIds.add(id.removePrefix("VL"))
+                    }
+                    "FEmusic_library_corpus_track_artists" -> followedIds.addAll(collectMediaIds(page.items))
+                }
+                page
+            }
+        }
+    }
+
+    // ── Playback History Sync (Tracker) ──────────────────────────────────────
+    tracker {
+        onTrackChanged { details ->
+            if (!sendBackToGoogle.value || details == null) return@onTrackChanged
+            api.reportPlaybackStart(details.track.id)
+        }
+        mark {
+            thresholdMs { details ->
+                val dur = details.durationMs
+                if (dur != null && dur > 0L) (dur / 2L).coerceAtMost(30_000L) else 30_000L
+            }
+            handle { details ->
+                if (!sendBackToGoogle.value) return@handle
+                api.reportPlaybackWatchtime(details.track.id, details.positionMs)
             }
         }
     }
@@ -186,15 +276,45 @@ val youtubeMusic = extension {
             }
         }
         feed { query ->
-            tabs(*InnertubeParsers.parseSearchTabs().toTypedArray())
+            if (query.isNotBlank()) {
+                tabs(*InnertubeParsers.parseSearchTabs().toTypedArray())
+            }
             page { tab, cursor ->
-                if (query.isBlank()) return@page emptyList<dev.brahmkshatriya.echo.models.StandardFeedItem>().toFeedPage()
+                if (query.isBlank()) {
+                    val resp = if (!cursor.isNullOrBlank()) {
+                        api.browse(continuation = cursor)
+                    } else {
+                        api.browse(browseId = "FEmusic_explore")
+                    }
+                    val page = InnertubeParsers.parseFeedPage(resp, highQuality.value)
+                    if (cursor.isNullOrBlank()) {
+                        val (trending, rest) = page.items.partition { item ->
+                            val title = when (item) {
+                                is StandardFeedItem.TrackList -> item.title
+                                is StandardFeedItem.Section -> item.title
+                                is StandardFeedItem.Categories -> item.title
+                                is StandardFeedItem.Header -> item.title
+                                else -> ""
+                            }
+                            title.contains("trending", ignoreCase = true)
+                        }
+                        if (trending.isNotEmpty()) {
+                            return@page page.copy(items = trending + rest)
+                        }
+                    }
+                    return@page page
+                }
+                val isAllTab = tab == null || tab.id == "all"
                 val resp = if (!cursor.isNullOrBlank()) {
                     api.search(query = query, continuation = cursor)
                 } else {
                     api.search(query = query, params = tab?.extras?.get("params"))
                 }
-                InnertubeParsers.parseFeedPage(resp, highQuality.value)
+                InnertubeParsers.parseFeedPage(
+                    resp,
+                    highQuality.value,
+                    flattenToVerticalList = !isAllTab,
+                )
             }
         }
     }
@@ -214,8 +334,11 @@ val youtubeMusic = extension {
     }
 
     // ── Tracks & Streams ─────────────────────────────────────────────────────
+    val trackCache = LinkedHashMap<String, Track>()
     tracks {
         load { partial ->
+            val cacheKey = "${partial.id}|${enableVideo.value}|${spoofClientSetting.value}"
+            trackCache[cacheKey]?.let { return@load it }
             var lastError: Throwable? = null
             for (client in clientOrder()) {
                 val playerJson = runCatching { api.postPlayer(partial.id, client) }
@@ -228,6 +351,10 @@ val youtubeMusic = extension {
                     enableVideo = enableVideo.value,
                 )
                 if (loaded.streamables.isNotEmpty()) {
+                    if (trackCache.size >= 20) {
+                        trackCache.remove(trackCache.keys.first())
+                    }
+                    trackCache[cacheKey] = loaded
                     return@load loaded
                 }
             }
@@ -389,24 +516,19 @@ val youtubeMusic = extension {
     lyrics {
         forTrack { track, _ ->
             val out = mutableListOf<Lyrics>()
-            runCatching {
+            val ytmLyric = runCatching {
                 val nextResp = api.next(videoId = track.id)
-                val lyricsId = InnertubeParsers.extractLyricsBrowseId(nextResp)
-                if (!lyricsId.isNullOrBlank()) {
-                    val browseResp = api.browse(browseId = lyricsId)
-                    val text = InnertubeParsers.parseYtmLyricsText(browseResp)
-                    if (!text.isNullOrBlank()) {
-                        out.add(
-                            Lyrics(
-                                id = lyricsId,
-                                title = track.title,
-                                subtitle = "YouTube Music",
-                                content = Lyrics.Simple(text),
-                            ),
-                        )
-                    }
-                }
-            }
+                val lyricsId = InnertubeParsers.extractLyricsBrowseId(nextResp) ?: return@runCatching null
+                val browseResp = api.browse(browseId = lyricsId)
+                val text = InnertubeParsers.parseYtmLyricsText(browseResp) ?: return@runCatching null
+                Lyrics(
+                    id = lyricsId,
+                    title = track.title,
+                    subtitle = "YouTube Music",
+                    content = Lyrics.Simple(text),
+                )
+            }.getOrNull()
+            if (ytmLyric != null) out.add(ytmLyric)
             // Also try LRCLIB for synced lyrics
             val artistName = track.artists.firstOrNull()?.name
             api.fetchLrcLib(track.title, artistName, track.durationMs)?.let { lrcObj ->
@@ -431,20 +553,37 @@ val youtubeMusic = extension {
     // ── Actions ──────────────────────────────────────────────────────────────
     actions {
         like {
-            check { false }
+            check { item ->
+                ensureLikesHydrated()
+                item.id in likedIds || item.id.removePrefix("VL") in likedIds
+            }
             set { item, liked ->
                 when (item) {
                     is Track -> api.setLike(item.id, liked)
                     is Playlist -> api.setPlaylistLike(item.id, liked)
                     else -> throw EchoError.NotSupported.asException()
                 }
+                if (liked) {
+                    likedIds.add(item.id)
+                    if (item is Playlist) likedIds.add(item.id.removePrefix("VL"))
+                } else {
+                    likedIds.remove(item.id)
+                    if (item is Playlist) likedIds.remove(item.id.removePrefix("VL"))
+                }
             }
         }
         follow {
-            check { false }
+            check { item ->
+                ensureFollowsHydrated()
+                item.id in followedIds
+            }
             set { item, following ->
-                if (item is Artist) api.setSubscribe(item.id, following)
-                else throw EchoError.NotSupported.asException()
+                if (item is Artist) {
+                    api.setSubscribe(item.id, following)
+                    if (following) followedIds.add(item.id) else followedIds.remove(item.id)
+                } else {
+                    throw EchoError.NotSupported.asException()
+                }
             }
         }
         share { item ->
