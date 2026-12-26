@@ -2,13 +2,17 @@ plugins {
     id("dev.brahmkshatriya.echo.wasm") version "0.1.0"
 }
 
+val gitCommitCount = providers.exec {
+    commandLine("git", "rev-list", "--count", "HEAD")
+}.standardOutput.asText.map { it.trim().toIntOrNull() ?: 200 }.getOrElse(200)
+
 echoExtensionRepo {
     packageId.set("dev.brahmkshatriya.echo.extension.youtube_music")
-    version.set("2.0.0")
-    versionCode.set(200)
+    version.set("2.0.$gitCommitCount")
+    versionCode.set(gitCommitCount)
     author("ram22002", "https://github.com/ram22002")
     repoUrl.set("https://github.com/ram22002/echo-youtube-extension")
-    updateUrl.set("https://api.github.com/repos/ram22002/echo-youtube-extension/releases")
+    updateUrl.set("https://raw.githubusercontent.com/ram22002/echo-youtube-extension/compose/catalog.json")
 
     extension("youtube_music") {
         name.set("YouTube Music")
