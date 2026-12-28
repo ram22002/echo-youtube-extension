@@ -94,8 +94,10 @@ val youtubeMusic = extension {
     val likedTrackIds = mutableSetOf<String>()
     val savedContainerIds = mutableSetOf<String>()
     val followedIds = mutableSetOf<String>()
+    val musicArtistIds = mutableSetOf<String>()
     var likesHydrated = false
     var followsHydrated = false
+    var musicArtistIdsHydrated = false
 
     fun collectMediaIds(items: List<StandardFeedItem>): Set<String> {
         val out = mutableSetOf<String>()
@@ -166,8 +168,10 @@ val youtubeMusic = extension {
                 likedTrackIds.clear()
                 savedContainerIds.clear()
                 followedIds.clear()
+                musicArtistIds.clear()
                 likesHydrated = false
                 followsHydrated = false
+                musicArtistIdsHydrated = false
             }
         }
         webLogin(
@@ -263,19 +267,48 @@ val youtubeMusic = extension {
             page { tab, cursor ->
                 val browseId = tab?.extras?.get("browseId") ?: "FEmusic_liked_playlists"
                 if (browseId == "FEchannels") {
-                    val resp = api.postYtm(
-                        endpoint = "browse",
-                        body = buildJsonObject {
-                            if (cursor.isNullOrBlank()) put("browseId", "FEchannels")
-                        },
-                        continuation = cursor,
-                        requireAuth = true,
-                        useWebContext = SpoofClient.WEB,
-                        apiBase = YT_API_BASE,
-                    )
+                    val resp = coroutineScope {
+                        val channelsJob = async {
+                            api.postYtm(
+                                endpoint = "browse",
+                                body = buildJsonObject {
+                                    if (cursor.isNullOrBlank()) put("browseId", "FEchannels")
+                                },
+                                continuation = cursor,
+                                requireAuth = true,
+                                useWebContext = SpoofClient.WEB,
+                                apiBase = YT_API_BASE,
+                            )
+                        }
+                        if (!musicArtistIdsHydrated) {
+                            val trackArtistsJob = async {
+                                runCatching { api.browse(browseId = "FEmusic_library_corpus_track_artists", requireAuth = true) }.getOrNull()
+                            }
+                            val subArtistsJob = async {
+                                runCatching { api.browse(browseId = "FEmusic_library_corpus_artists", requireAuth = true) }.getOrNull()
+                            }
+                            val fetched = listOfNotNull(trackArtistsJob.await(), subArtistsJob.await())
+                            if (fetched.isNotEmpty()) {
+                                fetched.forEach { artistResp ->
+                                    collectMediaIds(InnertubeParsers.parseFeedPage(artistResp, highQuality.value).items).forEach { id ->
+                                        val clean = id.removePrefix("MPLA")
+                                        musicArtistIds.add(clean)
+                                        followedIds.add(id)
+                                        followedIds.add(clean)
+                                    }
+                                }
+                                musicArtistIdsHydrated = true
+                            }
+                        }
+                        channelsJob.await()
+                    }
                     val chPage = InnertubeParsers.parseChannelsPage(resp, highQuality.value)
                     followedIds.addAll(collectMediaIds(chPage.items))
-                    return@page chPage
+                    val filtered = chPage.items.filter { item ->
+                        val artist = (item as? StandardFeedItem.Media)?.item as? Artist ?: return@filter true
+                        artist.id.removePrefix("MPLA") !in musicArtistIds
+                    }
+                    return@page filtered.toFeedPage(nextCursor = chPage.nextCursor)
                 }
                 val resp = if (!cursor.isNullOrBlank()) {
                     api.browse(continuation = cursor, requireAuth = true)
@@ -305,8 +338,10 @@ val youtubeMusic = extension {
                     "FEmusic_library_corpus_track_artists",
                     "FEmusic_library_corpus_artists",
                     -> collectMediaIds(page.items).forEach { id ->
+                        val clean = id.removePrefix("MPLA")
+                        musicArtistIds.add(clean)
                         followedIds.add(id)
-                        followedIds.add(id.removePrefix("MPLA"))
+                        followedIds.add(clean)
                     }
                 }
                 page
