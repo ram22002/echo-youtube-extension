@@ -161,7 +161,7 @@ internal class InnertubeClient(
         videoId: String,
         client: SpoofClient,
     ): JsonObject {
-        val cookie = getCookie()
+        val cookie = if (client.isWebClient) getCookie() else null
         val visitor = cachedVisitorData
         val payload = buildJsonObject {
             put("context", client.buildClientContext(visitor, hl(), gl()))

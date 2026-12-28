@@ -528,11 +528,14 @@ val youtubeMusic = extension {
 
                     val clients = clientOrder()
                     var lastError: Throwable? = null
-                    suspend fun finalizeTrack(loaded: Track): Track {
-                        val enrichedArtists = withTimeoutOrNull(2_000L) {
-                            enrichArtistCovers(loaded.artists)
-                        } ?: loaded.artists.map { artist ->
-                            artist.cover?.let { artist } ?: cachedArtistCover(artist)?.let { artist.copy(cover = it) } ?: artist
+                    fun finalizeTrack(loaded: Track): Track {
+                        val enrichedArtists = loaded.artists.map { artist ->
+                            if (artist.cover != null) {
+                                cacheArtistCover(artist.id, artist.name, artist.cover)
+                                artist
+                            } else {
+                                cachedArtistCover(artist)?.let { artist.copy(cover = it) } ?: artist
+                            }
                         }
                         val finalTrack = if (enrichedArtists != loaded.artists) {
                             loaded.copy(artists = enrichedArtists)
@@ -544,10 +547,7 @@ val youtubeMusic = extension {
                     }
                     val remaining = if (spoofClientSetting.value == "auto" && clients.size >= 2) {
                         val fastLanes = listOf(SpoofClient.VISIONOS, SpoofClient.ANDROID_VR)
-                        val (raced, prefetchedArtists) = coroutineScope {
-                            val artistsJob = async {
-                                withTimeoutOrNull(2_000L) { enrichArtistCovers(partial.artists) }
-                            }
+                        val raced = coroutineScope {
                             val winner = CompletableDeferred<Track>()
                             val done = CompletableDeferred<Unit>()
                             var pending = fastLanes.size
@@ -575,16 +575,10 @@ val youtubeMusic = extension {
                             }
                             done.await()
                             jobs.forEach { it.cancel() }
-                            val winnerTrack = if (winner.isCompleted) winner.await() else null
-                            winnerTrack to artistsJob.await()
+                            if (winner.isCompleted) winner.await() else null
                         }
                         if (raced != null) {
-                            val withArtists = if (!prefetchedArtists.isNullOrEmpty() && raced.artists.map { it.id } == prefetchedArtists.map { it.id }) {
-                                raced.copy(artists = prefetchedArtists)
-                            } else {
-                                raced
-                            }
-                            return@withLock finalizeTrack(withArtists)
+                            return@withLock finalizeTrack(raced)
                         }
                         clients.filterNot { it in fastLanes }
                     } else {
