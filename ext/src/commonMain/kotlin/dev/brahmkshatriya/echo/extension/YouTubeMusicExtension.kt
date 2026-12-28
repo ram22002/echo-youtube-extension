@@ -94,10 +94,8 @@ val youtubeMusic = extension {
     val likedTrackIds = mutableSetOf<String>()
     val savedContainerIds = mutableSetOf<String>()
     val followedIds = mutableSetOf<String>()
-    val musicArtistIds = mutableSetOf<String>()
     var likesHydrated = false
     var followsHydrated = false
-    var musicArtistIdsHydrated = false
 
     fun collectMediaIds(items: List<StandardFeedItem>): Set<String> {
         val out = mutableSetOf<String>()
@@ -168,10 +166,8 @@ val youtubeMusic = extension {
                 likedTrackIds.clear()
                 savedContainerIds.clear()
                 followedIds.clear()
-                musicArtistIds.clear()
                 likesHydrated = false
                 followsHydrated = false
-                musicArtistIdsHydrated = false
             }
         }
         webLogin(
@@ -267,48 +263,96 @@ val youtubeMusic = extension {
             page { tab, cursor ->
                 val browseId = tab?.extras?.get("browseId") ?: "FEmusic_liked_playlists"
                 if (browseId == "FEchannels") {
-                    val resp = coroutineScope {
-                        val channelsJob = async {
-                            api.postYtm(
-                                endpoint = "browse",
-                                body = buildJsonObject {
-                                    if (cursor.isNullOrBlank()) put("browseId", "FEchannels")
-                                },
-                                continuation = cursor,
-                                requireAuth = true,
-                                useWebContext = SpoofClient.WEB,
-                                apiBase = YT_API_BASE,
-                            )
+                    if (!cursor.isNullOrBlank()) return@page emptyList<StandardFeedItem>().toFeedPage()
+                    val (subscribedChannels, podcastAuthors) = coroutineScope {
+                        val feChannelsJob = async {
+                            val all = mutableListOf<Artist>()
+                            val seenIds = mutableSetOf<String>()
+                            var nextChCursor: String? = null
+                            var chPages = 0
+                            while (chPages < 5) {
+                                val resp = api.postYtm(
+                                    endpoint = "browse",
+                                    body = buildJsonObject {
+                                        if (nextChCursor.isNullOrBlank()) put("browseId", "FEchannels")
+                                    },
+                                    continuation = nextChCursor,
+                                    requireAuth = true,
+                                    useWebContext = SpoofClient.WEB,
+                                    apiBase = YT_API_BASE,
+                                )
+                                val parsed = InnertubeParsers.parseChannelsPage(resp, highQuality.value)
+                                for (item in parsed.items) {
+                                    val ch = (item as? StandardFeedItem.Media)?.item as? Artist ?: continue
+                                    if (seenIds.add(ch.id)) all.add(ch)
+                                }
+                                nextChCursor = parsed.nextCursor
+                                if (nextChCursor.isNullOrBlank()) break
+                                chPages += 1
+                            }
+                            all
                         }
-                        if (!musicArtistIdsHydrated) {
-                            val trackArtistsJob = async {
-                                runCatching { api.browse(browseId = "FEmusic_library_corpus_track_artists", requireAuth = true) }.getOrNull()
-                            }
-                            val subArtistsJob = async {
-                                runCatching { api.browse(browseId = "FEmusic_library_corpus_artists", requireAuth = true) }.getOrNull()
-                            }
-                            val fetched = listOfNotNull(trackArtistsJob.await(), subArtistsJob.await())
-                            if (fetched.isNotEmpty()) {
-                                fetched.forEach { artistResp ->
-                                    collectMediaIds(InnertubeParsers.parseFeedPage(artistResp, highQuality.value).items).forEach { id ->
-                                        val clean = id.removePrefix("MPLA")
-                                        musicArtistIds.add(clean)
-                                        followedIds.add(id)
-                                        followedIds.add(clean)
+                        val podcastShowsJob = async {
+                            val shows = mutableListOf<Playlist>()
+                            val seenShowIds = mutableSetOf<String>()
+                            var nextShowCursor: String? = null
+                            var showPages = 0
+                            while (showPages < 5) {
+                                val resp = if (nextShowCursor == null) {
+                                    api.browse(browseId = "FEmusic_library_non_music_audio_list", requireAuth = true)
+                                } else {
+                                    api.browse(continuation = nextShowCursor, requireAuth = true)
+                                }
+                                val parsed = InnertubeParsers.parseFeedPage(resp, highQuality.value)
+                                for (item in parsed.items) {
+                                    val candidates = when (item) {
+                                        is StandardFeedItem.Media -> listOf(item.item)
+                                        is StandardFeedItem.Section -> item.items
+                                        else -> emptyList()
+                                    }
+                                    for (c in candidates) {
+                                        if (c is Playlist && seenShowIds.add(c.id)) {
+                                            shows.add(c)
+                                        }
                                     }
                                 }
-                                musicArtistIdsHydrated = true
+                                nextShowCursor = parsed.nextCursor
+                                if (nextShowCursor.isNullOrBlank()) break
+                                showPages += 1
                             }
+                            shows.map { show ->
+                                async {
+                                    if (show.artists.isNotEmpty()) {
+                                        show.artists
+                                    } else {
+                                        runCatching {
+                                            val detail = api.browse(browseId = show.id, requireAuth = true)
+                                            InnertubeParsers.parsePlaylistHeaderAndTracks(detail, show, highQuality.value)
+                                                .first.artists
+                                        }.getOrDefault(emptyList())
+                                    }
+                                }
+                            }.awaitAll().flatten()
                         }
-                        channelsJob.await()
+                        feChannelsJob.await() to podcastShowsJob.await()
                     }
-                    val chPage = InnertubeParsers.parseChannelsPage(resp, highQuality.value)
-                    followedIds.addAll(collectMediaIds(chPage.items))
-                    val filtered = chPage.items.filter { item ->
-                        val artist = (item as? StandardFeedItem.Media)?.item as? Artist ?: return@filter true
-                        artist.id.removePrefix("MPLA") !in musicArtistIds
+                    val podcastIds = mutableSetOf<String>()
+                    val podcastNames = mutableSetOf<String>()
+                    for (author in podcastAuthors) {
+                        val cleanId = author.id.removePrefix("MPLA")
+                        if (cleanId.startsWith("UC")) podcastIds.add(cleanId)
+                        val cleanName = author.name.trim().lowercase()
+                        if (cleanName.isNotEmpty()) podcastNames.add(cleanName)
                     }
-                    return@page filtered.toFeedPage(nextCursor = chPage.nextCursor)
+                    for (ch in subscribedChannels) {
+                        followedIds.add(ch.id)
+                        followedIds.add(ch.id.removePrefix("MPLA"))
+                    }
+                    val onlySubscribedPodcasts = subscribedChannels.filter { ch ->
+                        ch.id.removePrefix("MPLA") in podcastIds ||
+                            ch.name.trim().lowercase() in podcastNames
+                    }
+                    return@page onlySubscribedPodcasts.map { StandardFeedItem.Media(it) }.toFeedPage()
                 }
                 val resp = if (!cursor.isNullOrBlank()) {
                     api.browse(continuation = cursor, requireAuth = true)
@@ -338,10 +382,8 @@ val youtubeMusic = extension {
                     "FEmusic_library_corpus_track_artists",
                     "FEmusic_library_corpus_artists",
                     -> collectMediaIds(page.items).forEach { id ->
-                        val clean = id.removePrefix("MPLA")
-                        musicArtistIds.add(clean)
                         followedIds.add(id)
-                        followedIds.add(clean)
+                        followedIds.add(id.removePrefix("MPLA"))
                     }
                 }
                 page

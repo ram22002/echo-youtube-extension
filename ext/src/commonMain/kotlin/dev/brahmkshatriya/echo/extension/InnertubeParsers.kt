@@ -1063,11 +1063,12 @@ internal object InnertubeParsers {
         val strapRun = header?.objOrNull("straplineTextOne")?.arrOrNull("runs")?.firstOrNull()?.objOrNull()
         val strapName = strapRun?.strOrNull("text")?.trim()?.takeIf { it.isNotEmpty() }
         val strapId = strapRun?.objOrNull("navigationEndpoint")?.objOrNull("browseEndpoint")?.strOrNull("browseId")
-        val headerAuthor = strapName?.let { Artist(id = strapId ?: it, name = it) }
+        val headerAuthor = strapName?.let { Artist(id = strapId ?: it, name = it, cover = cover, actions = artistActions) }
         val playlist = fallback.copy(
             title = title,
             subtitle = subtitle,
             cover = cover,
+            artists = headerAuthor?.let { listOf(it) } ?: fallback.artists,
             actions = containerActions,
         )
         val tracks = extractTracksFromBrowse(response, highQuality, null).map { track ->
