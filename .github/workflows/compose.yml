@@ -3,7 +3,7 @@ name: Build Echo Compose (.ewasm)
 on:
   push:
     branches:
-      - compose
+      - main
   workflow_dispatch:
 
 permissions:
@@ -13,7 +13,7 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - name: Checkout extension (compose)
+      - name: Checkout extension (main)
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
@@ -52,7 +52,7 @@ jobs:
             ext/build/echo/*.ewasm
             ext/build/echo/manifest.json
           body: |
-            Echo Compose (multiplatform Wasm/WASI `.ewasm`) prerelease built from branch `compose` (`${{ github.sha }}`).
+            Echo Compose (multiplatform Wasm/WASI `.ewasm`) prerelease built from branch `main` (`${{ github.sha }}`).
 
       - name: Update catalog.json for Echo Compose auto-update
         run: |
@@ -75,7 +75,7 @@ jobs:
                 "tags": ["music", "youtube", "lyrics"],
                 "downloadUrl": "https://github.com/ram22002/echo-youtube-extension/releases/download/${{ steps.meta.outputs.tag }}/${{ steps.meta.outputs.ewasm_file }}",
                 "repoUrl": "https://github.com/ram22002/echo-youtube-extension",
-                "updateUrl": "https://raw.githubusercontent.com/ram22002/echo-youtube-extension/compose/catalog.json"
+                "updateUrl": "https://raw.githubusercontent.com/ram22002/echo-youtube-extension/main/catalog.json"
               }
             ]
           }
@@ -83,4 +83,4 @@ jobs:
           git config user.name "ram22002"
           git config user.email "ramlakhanregar1+github@gmail.com"
           git add catalog.json
-          git diff --cached --quiet || (git commit -m "chore(compose): update catalog.json to ${{ steps.meta.outputs.tag }} [skip ci]" && git push origin HEAD:compose)
+          git diff --cached --quiet || (git commit -m "chore(compose): update catalog.json to ${{ steps.meta.outputs.tag }} [skip ci]" && git push origin HEAD:main)

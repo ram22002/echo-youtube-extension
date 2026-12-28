@@ -13,7 +13,7 @@ echoExtensionRepo {
     minEchoVersion.set("0.1.0")
     author("ram22002", "https://github.com/ram22002")
     repoUrl.set("https://github.com/ram22002/echo-youtube-extension")
-    updateUrl.set("https://raw.githubusercontent.com/ram22002/echo-youtube-extension/compose/catalog.json")
+    updateUrl.set("https://raw.githubusercontent.com/ram22002/echo-youtube-extension/main/catalog.json")
 
     extension("youtube_music") {
         name.set("YouTube Music")
