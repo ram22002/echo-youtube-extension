@@ -270,7 +270,7 @@ val youtubeMusic = extension {
                         },
                         continuation = cursor,
                         requireAuth = true,
-                        useWebContext = SpoofClient.WEB_CREATOR,
+                        useWebContext = SpoofClient.WEB,
                         apiBase = YT_API_BASE,
                     )
                     val chPage = InnertubeParsers.parseChannelsPage(resp, highQuality.value)

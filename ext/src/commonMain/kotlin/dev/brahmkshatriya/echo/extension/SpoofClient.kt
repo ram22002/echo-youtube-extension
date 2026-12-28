@@ -110,6 +110,17 @@ internal enum class SpoofClient(
         clientNumber = "2",
         isWebClient = true,
     ),
+    WEB(
+        id = "web",
+        displayName = "YouTube Web",
+        clientName = "WEB",
+        clientVersion = "2.20260708.00.00",
+        userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36",
+        platform = "DESKTOP",
+        origin = "https://www.youtube.com",
+        clientNumber = "1",
+        isWebClient = true,
+    ),
     WEB_REMIX(
         id = "web_remix",
         displayName = "YouTube Music Web",
