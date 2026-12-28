@@ -1,5 +1,5 @@
 plugins {
-    id("dev.brahmkshatriya.echo.wasm") version "0.1.0"
+    id("dev.brahmkshatriya.echo.wasm") version "1.0.0"
 }
 
 val gitCommitCount = providers.exec {
@@ -10,6 +10,7 @@ echoExtensionRepo {
     packageId.set("dev.brahmkshatriya.echo.extension.youtube_music")
     version.set("2.0.$gitCommitCount")
     versionCode.set(gitCommitCount)
+    minEchoVersion.set("0.1.0")
     author("ram22002", "https://github.com/ram22002")
     repoUrl.set("https://github.com/ram22002/echo-youtube-extension")
     updateUrl.set("https://raw.githubusercontent.com/ram22002/echo-youtube-extension/compose/catalog.json")

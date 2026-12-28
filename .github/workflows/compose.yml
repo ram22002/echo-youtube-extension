@@ -24,29 +24,10 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - name: Checkout Echo Compose SDK
-        run: git clone --branch compose --depth 1 https://github.com/brahmkshatriya/echo.git /tmp/echo-compose
-
-      - name: Publish Echo Compose SDK to mavenLocal
-        run: |
-          chmod +x /tmp/echo-compose/gradlew
-          /tmp/echo-compose/gradlew -p /tmp/echo-compose \
-            :lib:publishJvmPublicationToMavenLocal \
-            :lib:publishWasmWasiPublicationToMavenLocal \
-            :lib:publishKotlinMultiplatformPublicationToMavenLocal \
-            :test:publishJvmPublicationToMavenLocal \
-            :test:publishWasmWasiPublicationToMavenLocal \
-            :test:publishKotlinMultiplatformPublicationToMavenLocal \
-            :host:publishJvmPublicationToMavenLocal \
-            :host:publishKotlinMultiplatformPublicationToMavenLocal \
-            --no-daemon
-          /tmp/echo-compose/gradlew -p /tmp/echo-compose/gradle-plugin \
-            publishToMavenLocal --no-daemon
-
-      - name: Build .ewasm package
+      - name: Run checks and build .ewasm package
         run: |
           chmod +x ./gradlew
-          ./gradlew :ext:echoPackage --no-daemon
+          ./gradlew :ext:echoCheck :ext:echoPackage --no-daemon
 
       - name: Prepare prerelease metadata
         id: meta

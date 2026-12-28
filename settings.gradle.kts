@@ -1,9 +1,8 @@
 pluginManagement {
     repositories {
-        mavenLocal()
-        google()
-        mavenCentral()
         gradlePluginPortal()
+        mavenCentral()
+        google()
     }
 }
 
@@ -11,9 +10,8 @@ pluginManagement {
 dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
-        mavenLocal()
-        google()
         mavenCentral()
+        google()
     }
 }
 
@@ -21,6 +19,5 @@ plugins {
     id("org.gradle.toolchains.foojay-resolver-convention") version "1.0.0"
 }
 
-val extName: String by settings
-rootProject.name = extName
+rootProject.name = providers.gradleProperty("extName").get()
 include(":ext")
