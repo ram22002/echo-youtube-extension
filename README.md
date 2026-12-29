@@ -1,88 +1,77 @@
-# YouTube Music Extension for Echo
+# YouTube Music Extension for Echo Compose
 
 <p align="center">
   <img src="https://music.youtube.com/img/favicon_144.png" width="96" height="96" alt="YouTube Music Logo" />
 </p>
 
 <p align="center">
-  A feature-rich YouTube Music extension for <a href="https://github.com/brahmkshatriya/echo"><b>Echo</b></a>.
+  A YouTube Music extension for <b>Echo Compose</b> (multiplatform Wasm/WASI <code>.ewasm</code>), powered by <a href="https://github.com/brahmkshatriya/echo"><b>Echo</b></a>.
 </p>
 
 <p align="center">
   <a href="https://github.com/ram22002/echo-youtube-extension/releases/latest"><img src="https://img.shields.io/github/v/release/ram22002/echo-youtube-extension?color=red&label=Release" alt="Latest Release"></a>
-  <a href="https://github.com/ram22002/echo-youtube-extension/actions/workflows/build.yml"><img src="https://img.shields.io/github/actions/workflow/status/ram22002/echo-youtube-extension/build.yml?branch=main&label=Build" alt="Build Status"></a>
-  <a href="https://github.com/brahmkshatriya/echo"><img src="https://img.shields.io/badge/Echo-Extension-blue" alt="Echo Extension"></a>
+  <a href="https://github.com/ram22002/echo-youtube-extension/actions/workflows/compose.yml"><img src="https://img.shields.io/github/actions/workflow/status/ram22002/echo-youtube-extension/compose.yml?branch=main&label=Build" alt="Build Status"></a>
+  <a href="https://github.com/brahmkshatriya/echo"><img src="https://img.shields.io/badge/Echo-Compose%20Wasm-blue" alt="Echo Compose Extension"></a>
 </p>
 
 ---
 
 ## ✨ Features
 
-- **🎵 Full YouTube Music Streaming**: Stream tracks, albums, radios, and playlists directly in Echo.
-- **📊 Google Listening History Sync**:
-  - Official telemetry integration matching the YouTube Music client (`WEB_REMIX`).
-  - Seamlessly records plays to your Google/YouTube Music watch history, Recap, and recommendations once a track plays for 30 seconds.
-  - Zero false tracking during background pre-buffering.
-  - Configurable in extension settings (*"Send Listening Data to Google"*).
-- **👥 Multi-Artist Radio Support**:
-  - Clean separation and clickable artist profiles for collaborative tracks (e.g. *"The Kid LAROI & Justin Bieber"* $\rightarrow$ separate artists).
-  - Accurate artist radio and similar tracks generation.
-- **🎨 High-Quality Artwork & Video Support**:
-  - Toggle between high-resolution and bandwidth-saving thumbnails.
-  - Optional video stream playback support alongside pure audio formats.
-- **🔍 Quick Search & Dynamic Feed**:
-  - Fast search suggestions, library synchronization, and personalized recommendations.
+- **🎵 Full YouTube Music Streaming**: Stream tracks, albums, playlists, artists, and radios directly in Echo Compose with a smart Innertube client cascade.
+- **🔐 Google Sign-In & Library Sync**:
+  - Sign in with Google via the built-in persistent WebView flow.
+  - Access your Liked Music, Playlists, Albums, Artists, subscribed Podcast Channels, and Listening History.
+  - Like/unlike tracks and follow/unfollow artists directly from Echo.
+- **📊 Listening History Sync**:
+  - Reports playback start and watchtime to YouTube Music when signed in (after half the track duration or 30 seconds, whichever comes first).
+  - Configurable in extension settings (*"Sync Listening History"*).
+- **🎤 Lyrics Support**:
+  - Fetches lyrics from YouTube Music along with synced lyrics fallback from [LRCLIB](https://lrclib.net).
+- **🎨 High-Quality Artwork & Video Streams**:
+  - Toggle between full-resolution artwork and lower-resolution data-saver thumbnails.
+  - Optionally include video qualities in the stream selector.
+- **🔍 Quick Search, Dynamic Feed & Deep Links**:
+  - Fast search suggestions, explore/home feeds, sharing, and deep link handling for `music.youtube.com`, `www.youtube.com`, and `youtu.be`.
 
 ---
 
 ## 📥 Installation
 
-1. Make sure you have the [Echo Music Player](https://github.com/brahmkshatriya/echo) installed.
+### Option 1: Install from Release
+
+1. Install **Echo Compose** (minimum extension version `0.1.0`).
 2. Go to the **[Latest Release](https://github.com/ram22002/echo-youtube-extension/releases/latest)** page.
-3. Download the `.eapk` (or `.apk`) file.
-4. Open the downloaded file with **Echo** to install the extension.
+3. Download the `.ewasm` package (`youtube_music-<version>.ewasm`).
+4. Open or import the downloaded `.ewasm` file in **Echo Compose**.
+
+### Option 2: Auto-Update Catalog URL
+
+You can add this repository's catalog feed for automatic updates in Echo Compose:
+
+```text
+https://raw.githubusercontent.com/ram22002/echo-youtube-extension/main/catalog.json
+```
 
 ---
 
 ## ⚙️ Settings
 
-Inside Echo's Extension Settings for YouTube Music:
+Inside Echo Compose's extension settings for **YouTube Music**:
 
 | Setting | Description | Default |
 |---|---|---|
-| **High Thumbnail Quality** | Uses higher-resolution album artwork (uses slightly more data). | `Enabled` |
-| **Enable Video** | Displays video streams and background options in quality selection. | `Disabled` |
-| **Preload Stream on Song Open** | Resolves the audio stream in the background when a song is opened, so playback starts instantly (uses a little extra data). | `Enabled` |
-| **Send Listening Data to Google** | Uploads listening history to YouTube Music to update your recommendations, stats, and Year-in-Review. | `Enabled` |
-| **Spoof Video Streams Client** | Spoofs YouTube Innertube client parameters (Auto, visionOS, iOS, TV, MWEB, Web Remix). | `Auto` |
-| **PO Token Provider** | How PO Tokens are obtained for age-restricted / account-locked tracks (these are only served to web clients, whose stream URLs the CDN rejects without a token): **On-device** — minted on this phone in a headless WebView, no server needed (recommended, device-verified); **Off** — token-free clients only; **External** — a user-hosted `bgutil-ytdlp-pot-provider` server. On-device falls back to External when a URL is also set. | `On-device` |
-| **PO Token Server URL** | Base URL of a `bgutil-ytdlp-pot-provider` compatible server (e.g. `http://192.168.1.10:4416`); entering a URL enables tokens for the External mode. Optional. | *empty* |
-
-### PO Tokens — what requires what
-
-- Normal and signed-in tracks play through **token-free clients** (visionOS / TVHTML5) with **no configuration**.
-- **Age-restricted or account-locked tracks** (signed in) need a PO Token on the web-client lane. **On-device** generates it on the phone (anonymous BotGuard attestation; no PC, no server, no API key; no cookies ever leave the device — minting traffic is cookie-less) and is verified working on real devices. If your WebView is too old or minting fails, playback falls back to the token-free clients, and the **External** server remains as a fallback. Tokens are bound to the video being played, cached in memory only, and never stored or logged.
-
----
-
-## 🛠️ Building from Source
-
-To build the signed release package locally:
-
-```bash
-# Clone the repository
-git clone https://github.com/ram22002/echo-youtube-extension.git
-cd echo-youtube-extension
-
-# Build the release APK
-./gradlew assembleRelease
-```
-
-The output will be generated in `app/build/outputs/apk/release/app-release.apk`.
+| **High Thumbnail Quality** | On: original full-res artwork. Off: low-res thumbnails (Data Saver). | `Enabled` |
+| **Enable Video Streams** | Include video qualities in the stream selector. | `Disabled` |
+| **Spoof Stream Client** | Client profile used when resolving playback streams (`Auto`, `visionOS`, `Android VR`, `iOS`, `TV`, `MWEB`, `Web`, `Web Remix`, `Web Creator`, `Web Embedded`). | `Auto` |
+| **Region (GL)** | Two-letter country code for charts and recommendations. | `US` |
+| **Language (HL)** | Two-letter language code for YouTube Music responses. | `en` |
+| **Sync Listening History** | Report played songs to your YouTube Music history when signed in. | `Enabled` |
 
 ---
 
 ## 🙏 Credits & Acknowledgments
 
 - **[Echo](https://github.com/brahmkshatriya/echo)** by [Brahmkshatriya](https://github.com/brahmkshatriya)
-- **[YTM-kt](https://gitlab.com/toasterofbread/ytm-kt)** by [Talo (toasterofbread)](https://gitlab.com/toasterofbread) for the underlying YouTube Music API client.
+- **[LRCLIB](https://lrclib.net)** for synced lyrics support.
+- **[YTM-kt](https://gitlab.com/toasterofbread/ytm-kt)** by [Talo (toasterofbread)](https://gitlab.com/toasterofbread) for reference on YouTube Music Innertube APIs.
