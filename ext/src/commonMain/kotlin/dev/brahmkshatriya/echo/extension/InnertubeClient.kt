@@ -2,6 +2,9 @@ package dev.brahmkshatriya.echo.extension
 
 import dev.brahmkshatriya.echo.dsl.EchoAccounts
 import dev.brahmkshatriya.echo.dsl.EchoLogger
+import dev.brahmkshatriya.echo.dsl.EchoStorage
+import dev.brahmkshatriya.echo.dsl.readJson
+import dev.brahmkshatriya.echo.dsl.writeJson
 import dev.brahmkshatriya.echo.models.EchoError
 import dev.brahmkshatriya.echo.models.asException
 import io.ktor.client.HttpClient
@@ -13,6 +16,7 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.contentType
 import io.ktor.http.encodeURLParameter
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -34,6 +38,7 @@ internal const val CREDENTIAL_COOKIE_KEY = "ytm_cookie"
 internal class InnertubeClient(
     private val http: HttpClient,
     private val accounts: EchoAccounts,
+    private val storage: EchoStorage,
     private val log: EchoLogger,
     private val hl: () -> String = { "en" },
     private val gl: () -> String = { "US" },
@@ -320,10 +325,12 @@ internal class InnertubeClient(
         )
     }
 
+    @Serializable
     private data class PlaybackTrackingSession(
         val videoId: String,
         val cpn: String,
         val playbackUrl: String?,
+        val atrUrl: String? = null,
         val watchtimeUrl: String?,
     )
 
@@ -334,19 +341,28 @@ internal class InnertubeClient(
         return buildString(16) { repeat(16) { append(chars[Random.nextInt(chars.length)]) } }
     }
 
-    private suspend fun sendTrackingGet(baseUrl: String, params: Map<String, String>) {
+    private fun normalizeTrackingUrl(rawUrl: String?, fexp: String?): String? {
+        val url = rawUrl?.replace("https://s.youtube.com", YTM_ORIGIN) ?: return null
+        return if (fexp != null && !url.contains("fexp=")) {
+            if ('?' in url) "$url&fexp=$fexp" else "$url?fexp=$fexp"
+        } else {
+            url
+        }
+    }
+
+    private suspend fun sendTrackingPing(baseUrl: String, params: Map<String, String>, usePost: Boolean = false) {
         val cookie = getCookie()?.takeIf { CookieParser.hasValidSapisid(it) } ?: return
         val eventTime = Clock.System.now().toEpochMilliseconds().toString()
         val url = buildString {
-            append(baseUrl.replace("https://s.youtube.com", YTM_ORIGIN))
+            append(baseUrl)
             var sep = if ('?' in baseUrl) '&' else '?'
             for ((k, v) in params) {
                 append(sep).append(k).append('=').append(v.encodeURLParameter())
                 sep = '&'
             }
         }
-        val unused = runCatching {
-            http.get(url) {
+        val result = runCatching {
+            val configure: io.ktor.client.request.HttpRequestBuilder.() -> Unit = {
                 header("User-Agent", SpoofClient.WEB_REMIX.userAgent)
                 header("Origin", YTM_ORIGIN)
                 header("Referer", "$YTM_ORIGIN/")
@@ -360,15 +376,17 @@ internal class InnertubeClient(
                 }
                 header("X-Goog-AuthUser", "0")
             }
+            if (usePost) http.post(url, configure) else http.get(url, configure)
         }
-        if (unused.isFailure) {
-            log.debug("Tracking ping failed: ${unused.exceptionOrNull()?.message}")
+        if (result.isFailure) {
+            log.debug("Tracking ping failed: ${result.exceptionOrNull()?.message}")
         }
     }
 
     suspend fun reportPlaybackStart(videoId: String) {
         if (!isLoggedIn() || videoId.isBlank()) return
         val cpn = generateCpn()
+        val signatureTimestamp = (Clock.System.now().toEpochMilliseconds() / 86_400_000L).toInt()
         val playerResp = runCatching {
             postYtm(
                 endpoint = "player",
@@ -377,26 +395,46 @@ internal class InnertubeClient(
                     put("cpn", cpn)
                     put("contentCheckOk", true)
                     put("racyCheckOk", true)
+                    put("playbackContext", buildJsonObject {
+                        put("contentPlaybackContext", buildJsonObject {
+                            put("html5Preference", "HTML5_PREF_WANTS")
+                            put("signatureTimestamp", signatureTimestamp)
+                        })
+                    })
                 },
                 requireAuth = true,
             )
         }.getOrNull() ?: return
         val tracking = playerResp.objOrNull("playbackTracking") ?: return
-        val playbackUrl = tracking.objOrNull("videostatsPlaybackUrl")?.strOrNull("baseUrl")
-        val watchtimeUrl = tracking.objOrNull("videostatsWatchtimeUrl")?.strOrNull("baseUrl")
-        val session = PlaybackTrackingSession(videoId, cpn, playbackUrl, watchtimeUrl)
+        val fexp = playerResp.objOrNull("streamingData")
+            ?.strOrNull("serverAbrStreamingUrl")
+            ?.let { Regex("fexp=([^&]+)").find(it)?.groupValues?.get(1) }
+        val playbackUrl = normalizeTrackingUrl(tracking.objOrNull("videostatsPlaybackUrl")?.strOrNull("baseUrl"), fexp)
+        val atrUrl = normalizeTrackingUrl(tracking.objOrNull("atrUrl")?.strOrNull("baseUrl"), fexp)
+        val watchtimeUrl = normalizeTrackingUrl(tracking.objOrNull("videostatsWatchtimeUrl")?.strOrNull("baseUrl"), fexp)
+        val session = PlaybackTrackingSession(videoId, cpn, playbackUrl, atrUrl, watchtimeUrl)
         activeTracking = session
+        runCatching { storage.cache.writeJson("active_tracking.json", session) }
         playbackUrl?.let {
-            sendTrackingGet(it, mapOf("ver" to "2", "c" to "WEB_REMIX", "cpn" to cpn))
+            sendTrackingPing(it, mapOf("ver" to "2", "c" to "WEB_REMIX", "cpn" to cpn))
         }
     }
 
     suspend fun reportPlaybackWatchtime(videoId: String, positionMs: Long) {
         if (!isLoggedIn() || videoId.isBlank()) return
-        val session = activeTracking?.takeIf { it.videoId == videoId } ?: return
+        var session = activeTracking?.takeIf { it.videoId == videoId }
+            ?: runCatching { storage.cache.readJson<PlaybackTrackingSession>("active_tracking.json") }
+                .getOrNull()?.takeIf { it.videoId == videoId }
+        if (session == null) {
+            reportPlaybackStart(videoId)
+            session = activeTracking?.takeIf { it.videoId == videoId } ?: return
+        }
         val watchtimeUrl = session.watchtimeUrl ?: return
+        session.atrUrl?.let { atr ->
+            sendTrackingPing(atr, mapOf("cpn" to session.cpn), usePost = true)
+        }
         val et = (positionMs / 1000.0).coerceAtLeast(1.0).toString()
-        sendTrackingGet(
+        sendTrackingPing(
             watchtimeUrl,
             mapOf("ver" to "2", "c" to "WEB_REMIX", "cpn" to session.cpn, "st" to "0", "et" to et),
         )

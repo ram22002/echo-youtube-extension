@@ -77,6 +77,7 @@ val youtubeMusic = extension {
     val api = InnertubeClient(
         http = http,
         accounts = accounts,
+        storage = storage,
         log = log,
         hl = { languageCode.value.ifBlank { "en" } },
         gl = { countryCode.value.ifBlank { "US" } },
