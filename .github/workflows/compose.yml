@@ -52,35 +52,4 @@ jobs:
             ext/build/echo/*.ewasm
             ext/build/echo/manifest.json
           body: |
-            Echo Compose (multiplatform Wasm/WASI `.ewasm`) prerelease built from branch `main` (`${{ github.sha }}`).
-
-      - name: Update catalog.json for Echo Compose auto-update
-        run: |
-          cat > catalog.json <<EOF
-          {
-            "schemaVersion": 1,
-            "name": "YouTube Music (Echo Compose)",
-            "extensions": [
-              {
-                "id": "youtube_music",
-                "packageId": "dev.brahmkshatriya.echo.extension.youtube_music",
-                "name": "YouTube Music",
-                "version": "${{ steps.meta.outputs.version }}",
-                "versionCode": ${{ steps.meta.outputs.version_code }},
-                "description": "YouTube Music extension for Echo Compose (multiplatform Wasm/WASI).",
-                "runtime": "wasm",
-                "icon": "https://music.youtube.com/img/favicon_144.png",
-                "author": "ram22002",
-                "category": "content",
-                "tags": ["music", "youtube", "lyrics"],
-                "downloadUrl": "https://github.com/ram22002/echo-youtube-extension/releases/download/${{ steps.meta.outputs.tag }}/${{ steps.meta.outputs.ewasm_file }}",
-                "repoUrl": "https://github.com/ram22002/echo-youtube-extension",
-                "updateUrl": "https://raw.githubusercontent.com/ram22002/echo-youtube-extension/main/catalog.json"
-              }
-            ]
-          }
-          EOF
-          git config user.name "ram22002"
-          git config user.email "ramlakhanregar1+github@gmail.com"
-          git add catalog.json
-          git diff --cached --quiet || (git commit -m "chore(compose): update catalog.json to ${{ steps.meta.outputs.tag }} [skip ci]" && git push origin HEAD:main)
+            Echo Compose (multiplatform Wasm/WASI `.ewasm`) release built from branch `main` (`${{ github.sha }}`).

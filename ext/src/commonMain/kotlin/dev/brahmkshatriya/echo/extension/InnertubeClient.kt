@@ -1,6 +1,6 @@
 package dev.brahmkshatriya.echo.extension
 
-import dev.brahmkshatriya.echo.dsl.EchoCredentials
+import dev.brahmkshatriya.echo.dsl.EchoAccounts
 import dev.brahmkshatriya.echo.dsl.EchoLogger
 import dev.brahmkshatriya.echo.models.EchoError
 import dev.brahmkshatriya.echo.models.asException
@@ -33,7 +33,7 @@ internal const val CREDENTIAL_COOKIE_KEY = "ytm_cookie"
 
 internal class InnertubeClient(
     private val http: HttpClient,
-    private val credentials: EchoCredentials,
+    private val accounts: EchoAccounts,
     private val log: EchoLogger,
     private val hl: () -> String = { "en" },
     private val gl: () -> String = { "US" },
@@ -46,18 +46,20 @@ internal class InnertubeClient(
     private var cachedVisitorData: String? = null
     private var cachedCookie: String? = null
 
+    fun setCachedCookie(cookie: String?) {
+        cachedCookie = cookie?.takeIf { it.isNotBlank() }
+    }
+
     suspend fun setCookie(cookie: String?) {
         cachedCookie = cookie?.takeIf { it.isNotBlank() }
-        if (cachedCookie != null) {
-            credentials.put(CREDENTIAL_COOKIE_KEY, cachedCookie!!)
-        } else {
-            credentials.remove(CREDENTIAL_COOKIE_KEY)
+        if (cachedCookie != null && accounts.current() != null) {
+            accounts.putSecret(CREDENTIAL_COOKIE_KEY, cachedCookie!!)
         }
     }
 
     suspend fun getCookie(): String? {
         if (cachedCookie != null) return cachedCookie
-        cachedCookie = credentials.get(CREDENTIAL_COOKIE_KEY)?.takeIf { it.isNotBlank() }
+        cachedCookie = accounts.getSecret(CREDENTIAL_COOKIE_KEY)?.takeIf { it.isNotBlank() }
         return cachedCookie
     }
 

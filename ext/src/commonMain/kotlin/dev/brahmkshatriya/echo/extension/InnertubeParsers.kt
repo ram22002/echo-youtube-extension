@@ -2,6 +2,7 @@ package dev.brahmkshatriya.echo.extension
 
 import dev.brahmkshatriya.echo.models.Album
 import dev.brahmkshatriya.echo.models.Artist
+import dev.brahmkshatriya.echo.models.CategoryColor
 import dev.brahmkshatriya.echo.models.FeedPage
 import dev.brahmkshatriya.echo.models.FeedRef
 import dev.brahmkshatriya.echo.models.ImageSource
@@ -12,7 +13,7 @@ import dev.brahmkshatriya.echo.models.PartialDate
 import dev.brahmkshatriya.echo.models.Playlist
 import dev.brahmkshatriya.echo.models.QuickSearchItem
 import dev.brahmkshatriya.echo.models.Radio
-import dev.brahmkshatriya.echo.models.StandardFeedItem
+import dev.brahmkshatriya.echo.models.FeedItem
 import dev.brahmkshatriya.echo.models.StreamMedia
 import dev.brahmkshatriya.echo.models.Streamable
 import dev.brahmkshatriya.echo.models.Tab
@@ -158,7 +159,7 @@ internal object InnertubeParsers {
         Tab("history", "History", mapOf("browseId" to "FEmusic_history")),
     )
 
-    fun parseChannelsPage(response: JsonObject, highQuality: Boolean): FeedPage<StandardFeedItem> {
+    fun parseChannelsPage(response: JsonObject, highQuality: Boolean): FeedPage<FeedItem> {
         val artists = mutableListOf<Artist>()
         val seen = mutableSetOf<String>()
         var nextCursor: String? = null
@@ -200,7 +201,7 @@ internal object InnertubeParsers {
             }
         }
         walk(response)
-        val items = artists.map { StandardFeedItem.Media(it) }
+        val items = artists.map { FeedItem.Media(it) }
         return items.toFeedPage(nextCursor = nextCursor)
     }
 
@@ -262,8 +263,8 @@ internal object InnertubeParsers {
         highQuality: Boolean,
         flattenToVerticalList: Boolean = false,
         includeSectionHeaders: Boolean = false,
-    ): FeedPage<StandardFeedItem> {
-        val items = mutableListOf<StandardFeedItem>()
+    ): FeedPage<FeedItem> {
+        val items = mutableListOf<FeedItem>()
         var nextCursor: String? = null
 
         // Handle continuation responses directly
@@ -278,14 +279,14 @@ internal object InnertubeParsers {
             val shelfCont = contContents.objOrNull("musicShelfContinuation")
             if (shelfCont != null) {
                 val media = parseShelfItems(shelfCont.arrOrNull("contents"), highQuality)
-                media.forEach { items.add(StandardFeedItem.Media(it)) }
+                media.forEach { items.add(FeedItem.Media(it)) }
                 nextCursor = extractContinuation(shelfCont)
                 return items.toFeedPage(nextCursor = nextCursor)
             }
             val gridCont = contContents.objOrNull("gridContinuation")
             if (gridCont != null) {
                 val media = parseShelfItems(gridCont.arrOrNull("items"), highQuality)
-                media.forEach { items.add(StandardFeedItem.Media(it)) }
+                media.forEach { items.add(FeedItem.Media(it)) }
                 nextCursor = extractContinuation(gridCont)
                 return items.toFeedPage(nextCursor = nextCursor)
             }
@@ -323,7 +324,7 @@ internal object InnertubeParsers {
     private fun parseSections(
         contents: JsonArray?,
         highQuality: Boolean,
-        out: MutableList<StandardFeedItem>,
+        out: MutableList<FeedItem>,
         flattenToVerticalList: Boolean = false,
         includeSectionHeaders: Boolean = false,
     ) {
@@ -352,11 +353,11 @@ internal object InnertubeParsers {
                 val categories = parseNavButtonCategories(rawContents)
                 if (categories.isNotEmpty()) {
                     out.add(
-                        StandardFeedItem.Categories(
+                        FeedItem.Categories(
                             id = "cats_${idx}_${title.orEmpty()}",
                             title = title.orEmpty(),
                             subtitle = subtitle,
-                            layout = StandardFeedItem.Layout.Horizontal,
+                            layout = FeedItem.Layout.Horizontal,
                             categories = categories,
                             more = moreRef,
                         ),
@@ -372,7 +373,7 @@ internal object InnertubeParsers {
                         val allTracks = items.filterIsInstance<Track>()
                         if (isListCarousel && allTracks.size == items.size && !title.isNullOrBlank()) {
                             out.add(
-                                StandardFeedItem.TrackList(
+                                FeedItem.TrackList(
                                     id = "tracks_${idx}_$title",
                                     title = title,
                                     subtitle = subtitle,
@@ -382,7 +383,7 @@ internal object InnertubeParsers {
                             )
                         } else {
                             out.add(
-                                StandardFeedItem.Section(
+                                FeedItem.Section(
                                     id = "carousel_${idx}_${title.orEmpty()}",
                                     title = title.orEmpty(),
                                     subtitle = subtitle,
@@ -411,14 +412,14 @@ internal object InnertubeParsers {
                 if (items.isNotEmpty()) {
                     if (flattenToVerticalList) {
                         if (includeSectionHeaders && !title.isNullOrBlank()) {
-                            out.add(StandardFeedItem.Header(id = "hdr_${idx}_$title", title = title))
+                            out.add(FeedItem.Header(id = "hdr_${idx}_$title", title = title))
                         }
-                        items.forEach { out.add(StandardFeedItem.Media(it)) }
+                        items.forEach { out.add(FeedItem.Media(it)) }
                     } else {
                         val allTracks = items.filterIsInstance<Track>()
                         if (allTracks.size == items.size && title != null) {
                             out.add(
-                                StandardFeedItem.TrackList(
+                                FeedItem.TrackList(
                                     id = "tracks_${idx}_$title",
                                     title = title.orEmpty(),
                                     subtitle = subtitle,
@@ -428,7 +429,7 @@ internal object InnertubeParsers {
                             )
                         } else if (title != null) {
                             out.add(
-                                StandardFeedItem.Section(
+                                FeedItem.Section(
                                     id = "shelf_${idx}_$title",
                                     title = title.orEmpty(),
                                     subtitle = subtitle,
@@ -437,7 +438,7 @@ internal object InnertubeParsers {
                                 ),
                             )
                         } else {
-                            items.forEach { out.add(StandardFeedItem.Media(it)) }
+                            items.forEach { out.add(FeedItem.Media(it)) }
                         }
                     }
                 }
@@ -446,7 +447,7 @@ internal object InnertubeParsers {
             obj.objOrNull("musicPlaylistShelfRenderer")?.let { shelf ->
                 val items = parseShelfItems(shelf.arrOrNull("contents"), highQuality)
                 if (items.isNotEmpty()) {
-                    items.forEach { out.add(StandardFeedItem.Media(it)) }
+                    items.forEach { out.add(FeedItem.Media(it)) }
                 }
             }
 
@@ -459,10 +460,10 @@ internal object InnertubeParsers {
                 val categories = parseNavButtonCategories(rawItems)
                 if (categories.isNotEmpty()) {
                     out.add(
-                        StandardFeedItem.Categories(
+                        FeedItem.Categories(
                             id = "grid_cats_${idx}_${title.orEmpty()}",
                             title = title.orEmpty(),
-                            layout = StandardFeedItem.Layout.Grid,
+                            layout = FeedItem.Layout.Grid,
                             categories = categories,
                         ),
                     )
@@ -471,15 +472,15 @@ internal object InnertubeParsers {
                     if (items.isNotEmpty()) {
                         if (title != null) {
                             out.add(
-                                StandardFeedItem.Section(
+                                FeedItem.Section(
                                     id = "grid_${idx}_$title",
                                     title = title.orEmpty(),
-                                    layout = StandardFeedItem.Layout.Grid,
+                                    layout = FeedItem.Layout.Grid,
                                     items = items,
                                 ),
                             )
                         } else {
-                            items.forEach { out.add(StandardFeedItem.Media(it)) }
+                            items.forEach { out.add(FeedItem.Media(it)) }
                         }
                     }
                 }
@@ -490,7 +491,7 @@ internal object InnertubeParsers {
                 val body = desc.objOrNull("description")?.joinedRuns()
                 if (!body.isNullOrBlank()) {
                     out.add(
-                        StandardFeedItem.Header(
+                        FeedItem.Header(
                             id = "desc_${idx}_$header",
                             title = header,
                             subtitle = body,
@@ -509,11 +510,11 @@ internal object InnertubeParsers {
                     ?.arrOrNull("runs")?.firstOrNull()?.objOrNull()
                     ?.objOrNull("navigationEndpoint")
                 val topItem = parseNavEndpointAsMedia(nav, title, cover, subtitle, artists = meta.artists)
-                if (topItem != null) out.add(StandardFeedItem.Media(topItem))
+                if (topItem != null) out.add(FeedItem.Media(topItem))
                 val subItems = parseShelfItems(card.arrOrNull("contents"), highQuality)
                 if (subItems.isNotEmpty()) {
                     out.add(
-                        StandardFeedItem.Section(
+                        FeedItem.Section(
                             id = "card_${idx}_${title.orEmpty()}",
                             title = card.objOrNull("header")
                                 ?.objOrNull("musicCardShelfHeaderBasicRenderer")
@@ -528,7 +529,7 @@ internal object InnertubeParsers {
             obj.objOrNull("itemSectionRenderer")?.arrOrNull("contents")?.let { inner ->
                 val directMedia = parseShelfItems(inner, highQuality)
                 if (directMedia.isNotEmpty()) {
-                    directMedia.forEach { out.add(StandardFeedItem.Media(it)) }
+                    directMedia.forEach { out.add(FeedItem.Media(it)) }
                 } else {
                     parseSections(inner, highQuality, out, flattenToVerticalList, includeSectionHeaders)
                 }
@@ -536,9 +537,9 @@ internal object InnertubeParsers {
         }
     }
 
-    private fun parseNavButtonCategories(arr: JsonArray?): List<StandardFeedItem.Category> {
+    private fun parseNavButtonCategories(arr: JsonArray?): List<FeedItem.Category> {
         if (arr == null) return emptyList()
-        val out = mutableListOf<StandardFeedItem.Category>()
+        val out = mutableListOf<FeedItem.Category>()
         for ((idx, el) in arr.withIndex()) {
             val btn = el.objOrNull()?.objOrNull("musicNavigationButtonRenderer") ?: continue
             val text = btn.objOrNull("buttonText")?.joinedRuns() ?: continue
@@ -551,10 +552,10 @@ internal object InnertubeParsers {
                 "#" + rgb.toString(16).padStart(6, '0').uppercase()
             }
             out.add(
-                StandardFeedItem.Category(
+                FeedItem.Category(
                     id = params ?: "${bid}_$idx",
                     title = text,
-                    backgroundColor = hexColor,
+                    backgroundColor = hexColor?.let { CategoryColor.Custom(it) } ?: CategoryColor.None,
                     feed = FeedRef(
                         id = bid,
                         title = text,

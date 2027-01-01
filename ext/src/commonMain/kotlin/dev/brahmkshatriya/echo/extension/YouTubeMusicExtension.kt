@@ -13,7 +13,7 @@ import dev.brahmkshatriya.echo.models.FormField
 import dev.brahmkshatriya.echo.models.Lyrics
 import dev.brahmkshatriya.echo.models.Playlist
 import dev.brahmkshatriya.echo.models.Radio
-import dev.brahmkshatriya.echo.models.StandardFeedItem
+import dev.brahmkshatriya.echo.models.FeedItem
 import dev.brahmkshatriya.echo.models.Track
 import dev.brahmkshatriya.echo.models.WebProfile
 import dev.brahmkshatriya.echo.models.asException
@@ -76,7 +76,7 @@ val youtubeMusic = extension {
 
     val api = InnertubeClient(
         http = http,
-        credentials = credentials,
+        accounts = accounts,
         log = log,
         hl = { languageCode.value.ifBlank { "en" } },
         gl = { countryCode.value.ifBlank { "US" } },
@@ -97,13 +97,13 @@ val youtubeMusic = extension {
     var likesHydrated = false
     var followsHydrated = false
 
-    fun collectMediaIds(items: List<StandardFeedItem>): Set<String> {
+    fun collectMediaIds(items: List<FeedItem>): Set<String> {
         val out = mutableSetOf<String>()
         for (item in items) {
             when (item) {
-                is StandardFeedItem.Media -> out.add(item.item.id)
-                is StandardFeedItem.Section -> item.items.forEach { out.add(it.id) }
-                is StandardFeedItem.TrackList -> item.tracks.forEach { out.add(it.id) }
+                is FeedItem.Media -> out.add(item.item.id)
+                is FeedItem.Section -> item.items.forEach { out.add(it.id) }
+                is FeedItem.TrackList -> item.tracks.forEach { out.add(it.id) }
                 else -> {}
             }
         }
@@ -160,9 +160,9 @@ val youtubeMusic = extension {
 
     // ── Auth ─────────────────────────────────────────────────────────────────
     auth {
-        onAccountChanged { account ->
+        onAccountChanged { account, secrets ->
+            api.setCachedCookie(if (account != null) secrets[CREDENTIAL_COOKIE_KEY] else null)
             if (account == null) {
-                api.setCookie(null)
                 likedTrackIds.clear()
                 savedContainerIds.clear()
                 followedIds.clear()
@@ -190,7 +190,7 @@ val youtubeMusic = extension {
                 if (!CookieParser.hasValidSapisid(cookieStr)) {
                     throw EchoError.LoginRequired.asException("Could not find SAPISID cookie after login")
                 }
-                api.setCookie(cookieStr)
+                api.setCachedCookie(cookieStr)
                 val (name, avatar) = api.fetchAccountInfo() ?: ("YouTube Music User" to "")
                 AuthResult(
                     account = Account(
@@ -198,6 +198,7 @@ val youtubeMusic = extension {
                         name = name,
                         avatar = avatar.takeIf { it.isNotBlank() }?.toImageSource(),
                     ),
+                    secrets = mapOf(CREDENTIAL_COOKIE_KEY to cookieStr),
                 )
             }
         }
@@ -216,7 +217,7 @@ val youtubeMusic = extension {
                 if (!CookieParser.hasValidSapisid(raw)) {
                     throw EchoError.LoginRequired.asException("Cookie must contain SAPISID or __Secure-3PAPISID")
                 }
-                api.setCookie(raw)
+                api.setCachedCookie(raw)
                 val (name, avatar) = api.fetchAccountInfo() ?: ("YouTube Music User" to "")
                 AuthResult(
                     account = Account(
@@ -224,6 +225,7 @@ val youtubeMusic = extension {
                         name = name,
                         avatar = avatar.takeIf { it.isNotBlank() }?.toImageSource(),
                     ),
+                    secrets = mapOf(CREDENTIAL_COOKIE_KEY to raw),
                 )
             }
         }
@@ -263,7 +265,7 @@ val youtubeMusic = extension {
             page { tab, cursor ->
                 val browseId = tab?.extras?.get("browseId") ?: "FEmusic_liked_playlists"
                 if (browseId == "FEchannels") {
-                    if (!cursor.isNullOrBlank()) return@page emptyList<StandardFeedItem>().toFeedPage()
+                    if (!cursor.isNullOrBlank()) return@page emptyList<FeedItem>().toFeedPage()
                     val (subscribedChannels, podcastAuthors) = coroutineScope {
                         val feChannelsJob = async {
                             val all = mutableListOf<Artist>()
@@ -283,7 +285,7 @@ val youtubeMusic = extension {
                                 )
                                 val parsed = InnertubeParsers.parseChannelsPage(resp, highQuality.value)
                                 for (item in parsed.items) {
-                                    val ch = (item as? StandardFeedItem.Media)?.item as? Artist ?: continue
+                                    val ch = (item as? FeedItem.Media)?.item as? Artist ?: continue
                                     if (seenIds.add(ch.id)) all.add(ch)
                                 }
                                 nextChCursor = parsed.nextCursor
@@ -306,8 +308,8 @@ val youtubeMusic = extension {
                                 val parsed = InnertubeParsers.parseFeedPage(resp, highQuality.value)
                                 for (item in parsed.items) {
                                     val candidates = when (item) {
-                                        is StandardFeedItem.Media -> listOf(item.item)
-                                        is StandardFeedItem.Section -> item.items
+                                        is FeedItem.Media -> listOf(item.item)
+                                        is FeedItem.Section -> item.items
                                         else -> emptyList()
                                     }
                                     for (c in candidates) {
@@ -352,7 +354,7 @@ val youtubeMusic = extension {
                         ch.id.removePrefix("MPLA") in podcastIds ||
                             ch.name.trim().lowercase() in podcastNames
                     }
-                    return@page onlySubscribedPodcasts.map { StandardFeedItem.Media(it) }.toFeedPage()
+                    return@page onlySubscribedPodcasts.map { FeedItem.Media(it) }.toFeedPage()
                 }
                 val resp = if (!cursor.isNullOrBlank()) {
                     api.browse(continuation = cursor, requireAuth = true)
@@ -433,10 +435,10 @@ val youtubeMusic = extension {
                     if (cursor.isNullOrBlank()) {
                         val (trending, rest) = page.items.partition { item ->
                             val title = when (item) {
-                                is StandardFeedItem.TrackList -> item.title
-                                is StandardFeedItem.Section -> item.title
-                                is StandardFeedItem.Categories -> item.title
-                                is StandardFeedItem.Header -> item.title
+                                is FeedItem.TrackList -> item.title
+                                is FeedItem.Section -> item.title
+                                is FeedItem.Categories -> item.title
+                                is FeedItem.Header -> item.title
                                 else -> ""
                             }
                             title.contains("trending", ignoreCase = true)
@@ -544,10 +546,10 @@ val youtubeMusic = extension {
                             val resp = api.search(query = artist.name, params = artistSearchParams)
                             val items = InnertubeParsers.parseFeedPage(resp, highQuality.value).items
                             val match = items.asSequence()
-                                .mapNotNull { (it as? StandardFeedItem.Media)?.item as? Artist }
+                                .mapNotNull { (it as? FeedItem.Media)?.item as? Artist }
                                 .firstOrNull { it.cover != null && it.name.equals(artist.name, ignoreCase = true) }
                                 ?: items.asSequence()
-                                    .mapNotNull { (it as? StandardFeedItem.Media)?.item as? Artist }
+                                    .mapNotNull { (it as? FeedItem.Media)?.item as? Artist }
                                     .firstOrNull { it.cover != null && it.id.startsWith("UC") }
                             match?.let {
                                 artist.copy(
@@ -706,14 +708,14 @@ val youtubeMusic = extension {
                 val upNext = InnertubeParsers.parseRadioTracks(nextResp, highQuality.value)
                 if (upNext.items.isNotEmpty()) {
                     listOf(
-                        StandardFeedItem.TrackList(
+                        FeedItem.TrackList(
                             id = "up_next_${track.id}",
                             title = "Up Next",
                             tracks = upNext.items,
                         ),
                     ).toFeedPage()
                 } else {
-                    emptyList<StandardFeedItem>().toFeedPage()
+                    emptyList<FeedItem>().toFeedPage()
                 }
             }
         }
@@ -743,8 +745,8 @@ val youtubeMusic = extension {
         val items = InnertubeParsers.parseFeedPage(searchResp, highQuality.value).items
         for (item in items) {
             val candidates = when (item) {
-                is StandardFeedItem.Media -> listOf(item.item)
-                is StandardFeedItem.Section -> item.items
+                is FeedItem.Media -> listOf(item.item)
+                is FeedItem.Section -> item.items
                 else -> emptyList()
             }
             for (c in candidates) {
@@ -792,7 +794,7 @@ val youtubeMusic = extension {
                 }
                 val bid = resolveArtistBrowseId(artist)
                 if (!bid.startsWith("UC") && !bid.startsWith("MPSP") && !bid.startsWith("VL") && !bid.startsWith("PL")) {
-                    return@page emptyList<StandardFeedItem>().toFeedPage()
+                    return@page emptyList<FeedItem>().toFeedPage()
                 }
                 val resp = api.browse(browseId = bid)
                 if (bid.startsWith("MPSP") || bid.startsWith("VL") || bid.startsWith("PL")) {
@@ -803,7 +805,7 @@ val youtubeMusic = extension {
                     )
                     if (episodes.items.isNotEmpty()) {
                         listOf(
-                            StandardFeedItem.TrackList(
+                            FeedItem.TrackList(
                                 id = "episodes_$bid",
                                 title = show.title,
                                 tracks = episodes.items,
