@@ -55,13 +55,6 @@ internal class InnertubeClient(
         cachedCookie = cookie?.takeIf { it.isNotBlank() }
     }
 
-    suspend fun setCookie(cookie: String?) {
-        cachedCookie = cookie?.takeIf { it.isNotBlank() }
-        if (cachedCookie != null && accounts.current() != null) {
-            accounts.putSecret(CREDENTIAL_COOKIE_KEY, cachedCookie!!)
-        }
-    }
-
     suspend fun getCookie(): String? {
         if (cachedCookie != null) return cachedCookie
         cachedCookie = accounts.getSecret(CREDENTIAL_COOKIE_KEY)?.takeIf { it.isNotBlank() }
@@ -414,7 +407,7 @@ internal class InnertubeClient(
         val watchtimeUrl = normalizeTrackingUrl(tracking.objOrNull("videostatsWatchtimeUrl")?.strOrNull("baseUrl"), fexp)
         val session = PlaybackTrackingSession(videoId, cpn, playbackUrl, atrUrl, watchtimeUrl)
         activeTracking = session
-        runCatching { storage.cache.writeJson("active_tracking.json", session) }
+        runCatching { storage.cache.writeJson("active_tracking.json", session) }.getOrNull()
         playbackUrl?.let {
             sendTrackingPing(it, mapOf("ver" to "2", "c" to "WEB_REMIX", "cpn" to cpn))
         }

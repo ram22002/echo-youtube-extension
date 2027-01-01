@@ -10,6 +10,7 @@ import dev.brahmkshatriya.echo.models.ChoiceOption
 import dev.brahmkshatriya.echo.models.DeepLinkTarget
 import dev.brahmkshatriya.echo.models.EchoError
 import dev.brahmkshatriya.echo.models.FormField
+import dev.brahmkshatriya.echo.models.ImageSource
 import dev.brahmkshatriya.echo.models.Lyrics
 import dev.brahmkshatriya.echo.models.Playlist
 import dev.brahmkshatriya.echo.models.Radio
@@ -122,21 +123,21 @@ val youtubeMusic = extension {
                 highQuality.value,
             ).second.items
             likedTrackIds.addAll(likedTracks.map { it.id })
-        }
+        }.getOrNull()
         runCatching {
             val pls = api.browse(browseId = "FEmusic_liked_playlists", requireAuth = true)
             collectMediaIds(InnertubeParsers.parseFeedPage(pls, highQuality.value).items).forEach { id ->
                 savedContainerIds.add(id)
                 savedContainerIds.add(id.removePrefix("VL"))
             }
-        }
+        }.getOrNull()
         runCatching {
             val albums = api.browse(browseId = "FEmusic_liked_albums", requireAuth = true)
             collectMediaIds(InnertubeParsers.parseFeedPage(albums, highQuality.value).items).forEach { id ->
                 savedContainerIds.add(id)
                 savedContainerIds.add(id.removePrefix("MPLA"))
             }
-        }
+        }.getOrNull()
         runCatching {
             val podcasts = api.browse(browseId = "FEmusic_library_non_music_audio_list", requireAuth = true)
             collectMediaIds(InnertubeParsers.parseFeedPage(podcasts, highQuality.value).items).forEach { id ->
@@ -144,7 +145,7 @@ val youtubeMusic = extension {
                 savedContainerIds.add(id.removePrefix("VL"))
                 savedContainerIds.add(id.removePrefix("MPSP"))
             }
-        }
+        }.getOrNull()
     }
 
     suspend fun ensureFollowsHydrated() {
@@ -156,7 +157,7 @@ val youtubeMusic = extension {
                 followedIds.add(id)
                 followedIds.add(id.removePrefix("MPLA"))
             }
-        }
+        }.getOrNull()
     }
 
     // ── Auth ─────────────────────────────────────────────────────────────────
@@ -510,69 +511,6 @@ val youtubeMusic = extension {
         return null
     }
 
-    suspend fun enrichArtistCovers(artists: List<Artist>): List<Artist> {
-        if (artists.isEmpty()) return artists
-        val artistSearchParams = "EgWKAQIgAWoMEAMQBBAJEAoQBRAREBA="
-        val needsFetch = artists.any {
-            it.cover == null && cachedArtistCover(it) == null &&
-                (it.id.removePrefix("MPLA").startsWith("UC") || it.name.isNotBlank())
-        }
-        if (!needsFetch) {
-            return artists.map { artist ->
-                if (artist.cover != null) {
-                    cacheArtistCover(artist.id, artist.name, artist.cover)
-                    artist
-                } else {
-                    cachedArtistCover(artist)?.let { artist.copy(cover = it) } ?: artist
-                }
-            }
-        }
-        return coroutineScope {
-            artists.map { artist ->
-                async {
-                    if (artist.cover != null) {
-                        cacheArtistCover(artist.id, artist.name, artist.cover)
-                        return@async artist
-                    }
-                    cachedArtistCover(artist)?.let { return@async artist.copy(cover = it) }
-                    val bid = artist.id.removePrefix("MPLA")
-                    val resolved = if (bid.startsWith("UC")) {
-                        val fetched = runCatching {
-                            val resp = api.browse(browseId = bid)
-                            InnertubeParsers.parseArtist(resp, artist.copy(id = bid), highQuality.value).cover
-                        }.getOrNull()
-                        fetched?.let { artist.copy(cover = it) }
-                    } else if (artist.name.isNotBlank()) {
-                        runCatching {
-                            val resp = api.search(query = artist.name, params = artistSearchParams)
-                            val items = InnertubeParsers.parseFeedPage(resp, highQuality.value).items
-                            val match = items.asSequence()
-                                .mapNotNull { (it as? FeedItem.Media)?.item as? Artist }
-                                .firstOrNull { it.cover != null && it.name.equals(artist.name, ignoreCase = true) }
-                                ?: items.asSequence()
-                                    .mapNotNull { (it as? FeedItem.Media)?.item as? Artist }
-                                    .firstOrNull { it.cover != null && it.id.startsWith("UC") }
-                            match?.let {
-                                artist.copy(
-                                    id = it.id.ifBlank { artist.id },
-                                    cover = it.cover,
-                                )
-                            }
-                        }.getOrNull()
-                    } else {
-                        null
-                    }
-                    if (resolved?.cover != null) {
-                        cacheArtistCover(resolved.id, resolved.name, resolved.cover)
-                        resolved
-                    } else {
-                        artist
-                    }
-                }
-            }.awaitAll()
-        }
-    }
-
     fun getCachedTrack(cacheKey: String, nowMs: Long): Track? {
         val entry = trackCache[cacheKey] ?: return null
         val (cached, expiresAt) = entry
@@ -614,7 +552,18 @@ val youtubeMusic = extension {
                                 cacheArtistCover(artist.id, artist.name, artist.cover)
                                 artist
                             } else {
-                                cachedArtistCover(artist)?.let { artist.copy(cover = it) } ?: artist
+                                val cached = cachedArtistCover(artist)
+                                if (cached != null) {
+                                    artist.copy(cover = cached)
+                                } else {
+                                    val cleanId = artist.id.removePrefix("MPLA")
+                                    val lazyCover = when {
+                                        cleanId.startsWith("UC") -> ImageSource.Custom("artist_id:$cleanId")
+                                        artist.name.isNotBlank() -> ImageSource.Custom("artist_name:${artist.name}")
+                                        else -> null
+                                    }
+                                    if (lazyCover != null) artist.copy(cover = lazyCover) else artist
+                                }
                             }
                         }
                         val finalTrack = if (enrichedArtists != loaded.artists) {
@@ -1122,6 +1071,40 @@ val youtubeMusic = extension {
                 is Playlist -> "https://music.youtube.com/playlist?list=${item.id.removePrefix("VL")}"
                 is Radio -> "https://music.youtube.com/watch?list=${item.id}"
                 else -> "https://music.youtube.com/"
+            }
+        }
+    }
+
+    // ── Lazy Custom Images ───────────────────────────────────────────────────
+    images {
+        load { id ->
+            when {
+                id.startsWith("artist_id:") -> {
+                    val bid = id.removePrefix("artist_id:")
+                    artistCoverCache[bid]?.let { return@load it }
+                    runCatching {
+                        val resp = api.browse(browseId = bid)
+                        InnertubeParsers.parseArtist(resp, Artist(id = bid, name = ""), highQuality.value).cover
+                    }.getOrNull()?.also { cacheArtistCover(bid, null, it) }
+                }
+                id.startsWith("artist_name:") -> {
+                    val name = id.removePrefix("artist_name:")
+                    val cacheKey = "name:${name.trim().lowercase()}"
+                    artistCoverCache[cacheKey]?.let { return@load it }
+                    val artistSearchParams = "EgWKAQIgAWoMEAMQBBAJEAoQBRAREBA="
+                    runCatching {
+                        val resp = api.search(query = name, params = artistSearchParams)
+                        val items = InnertubeParsers.parseFeedPage(resp, highQuality.value).items
+                        val match = items.asSequence()
+                            .mapNotNull { (it as? FeedItem.Media)?.item as? Artist }
+                            .firstOrNull { it.cover != null && it.name.equals(name, ignoreCase = true) }
+                            ?: items.asSequence()
+                                .mapNotNull { (it as? FeedItem.Media)?.item as? Artist }
+                                .firstOrNull { it.cover != null && it.id.startsWith("UC") }
+                        match?.cover?.also { cacheArtistCover(match.id, name, it) }
+                    }.getOrNull()
+                }
+                else -> null
             }
         }
     }
