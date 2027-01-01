@@ -932,7 +932,9 @@ internal object InnertubeParsers {
 
         val durationMs = details?.strOrNull("lengthSeconds")?.toLongOrNull()?.times(1000L)
             ?: fallback.durationMs
-        val title = details?.strOrNull("title") ?: fallback.title
+        val title = fallback.title.takeIf { it.isNotBlank() && it != fallback.id }
+            ?: details?.strOrNull("title")
+            ?: fallback.title
         val author = details?.strOrNull("author")
         val channelId = details?.strOrNull("channelId")
         val cover = details?.objOrNull("thumbnail")?.bestThumbnailUrl(highQuality, maxSize = 1200)?.toImageSource()
