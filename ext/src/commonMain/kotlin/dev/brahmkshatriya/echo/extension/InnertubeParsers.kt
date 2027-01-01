@@ -937,8 +937,8 @@ internal object InnertubeParsers {
             ?: fallback.title
         val author = details?.strOrNull("author")
         val channelId = details?.strOrNull("channelId")
-        val cover = details?.objOrNull("thumbnail")?.bestThumbnailUrl(highQuality, maxSize = 1200)?.toImageSource()
-            ?: fallback.cover?.upscale(highQuality, 1200)
+        val cover = fallback.cover?.upscale(highQuality, 1200)
+            ?: details?.objOrNull("thumbnail")?.bestThumbnailUrl(highQuality, maxSize = 1200)?.toImageSource()
         val artists = fallback.artists.ifEmpty {
             parseSubtitleMeta(null, fallback.subtitle).artists.ifEmpty {
                 cleanAuthorName(author)?.let { clean ->
