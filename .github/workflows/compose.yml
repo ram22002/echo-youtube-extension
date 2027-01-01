@@ -29,19 +29,27 @@ jobs:
           chmod +x ./gradlew
           ./gradlew :ext:echoCheck :ext:echoPackage --no-daemon
 
-      - name: Prepare prerelease metadata
+      - name: Prepare release metadata
         id: meta
         run: |
           SHORT_SHA=$(git rev-parse --short HEAD)
           VER_CODE=$(($(git rev-list --count HEAD) + 200))
           EWASM_FILE=$(basename ext/build/echo/*.ewasm)
-          echo "tag=compose-${SHORT_SHA}" >> "$GITHUB_OUTPUT"
-          echo "name=YouTube Music Compose (compose-${SHORT_SHA})" >> "$GITHUB_OUTPUT"
+          COMMIT_MSG=$(git log -1 --pretty=%B)
+          echo "tag=v${SHORT_SHA}" >> "$GITHUB_OUTPUT"
+          echo "name=YouTube Music v${SHORT_SHA}" >> "$GITHUB_OUTPUT"
           echo "version=2.0.${VER_CODE}" >> "$GITHUB_OUTPUT"
           echo "version_code=${VER_CODE}" >> "$GITHUB_OUTPUT"
           echo "ewasm_file=${EWASM_FILE}" >> "$GITHUB_OUTPUT"
+          {
+            echo "body<<EOF"
+            echo "## YouTube Music"
+            echo ""
+            echo "${COMMIT_MSG}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
-      - name: Upload prerelease asset
+      - name: Upload release asset
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.meta.outputs.tag }}
@@ -51,5 +59,12 @@ jobs:
           files: |
             ext/build/echo/*.ewasm
             ext/build/echo/manifest.json
-          body: |
-            Echo Compose (multiplatform Wasm/WASI `.ewasm`) release built from branch `main` (`${{ github.sha }}`).
+          body: ${{ steps.meta.outputs.body }}
+
+      - name: Delete old releases (keep last 3)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release list --limit 100 --json tagName --jq '.[3:][].tagName' | while read -r tag; do
+            [ -n "$tag" ] && gh release delete "$tag" --yes --cleanup-tag || true
+          done
