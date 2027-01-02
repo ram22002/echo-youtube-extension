@@ -27,7 +27,7 @@ echoExtensionRepo {
                 "youtubei.googleapis.com",
                 "*.googlevideo.com",
                 "*.googleusercontent.com",
-                "lrclib.net",
+                "unison.boidu.dev",
             )
             webView(
                 "music.youtube.com",

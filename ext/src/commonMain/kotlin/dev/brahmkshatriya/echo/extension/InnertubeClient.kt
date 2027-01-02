@@ -525,25 +525,25 @@ internal class InnertubeClient(
         return AccountInfo(name = name, avatar = avatar, handle = handle, isPremium = isPremium)
     }
 
-    suspend fun fetchLrcLib(
+    suspend fun fetchUnisonLyrics(
+        videoId: String,
         title: String,
         artist: String?,
-        durationMs: Long?,
     ): JsonObject? = runCatching {
         val url = buildString {
-            append("https://lrclib.net/api/get?track_name=")
-            append(title.encodeURLParameter())
-            if (!artist.isNullOrBlank()) {
-                append("&artist_name=")
-                append(artist.encodeURLParameter())
+            append("https://unison.boidu.dev/lyrics?v=")
+            append(videoId.encodeURLParameter())
+            if (title.isNotBlank()) {
+                append("&song=")
+                append(title.encodeURLParameter())
             }
-            if (durationMs != null && durationMs > 0) {
-                append("&duration=")
-                append(durationMs / 1000L)
+            if (!artist.isNullOrBlank()) {
+                append("&artist=")
+                append(artist.encodeURLParameter())
             }
         }
         val resp = http.get(url) { header("User-Agent", "Echo/2.0") }
-        if (resp.status.value != 200) return@runCatching null
+        if (resp.status.value !in 200..299) return@runCatching null
         json.parseToJsonElement(resp.bodyAsText()).jsonObject
     }.getOrNull()
 

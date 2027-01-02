@@ -716,11 +716,16 @@ val youtubeMusic = extension {
                 ?: throw EchoError.NotSupported.asException("Missing stream URL for ${streamable.id}")
             val isHls = streamable.extras["hls"] == "true"
             val isVideo = streamable.extras["isVideo"] == "true" || streamable.kind == Streamable.Kind.Video
-            if (!isHls && !isVideo && shouldUseChunkedRawStream(url, info.platform)) {
-                val initialLen = streamable.extras["contentLength"]?.toLongOrNull()
-                StreamMedia.Raw(
+            if (!isHls && shouldUseChunkedRawStream(url, info.platform)) {
+                fun makeChunked(
+                    initialUrl: String,
+                    initialLen: Long?,
+                    mime: String,
+                    videoStream: Boolean,
+                    pickAudioFallback: Boolean,
+                ): StreamMedia.Raw = StreamMedia.Raw(
                     stream = YtmChunkedAudioStream(
-                        initialUrl = url,
+                        initialUrl = initialUrl,
                         initialContentLength = initialLen,
                         http = http,
                         logger = this@extension.log,
@@ -728,7 +733,7 @@ val youtubeMusic = extension {
                             val cacheKey = "${track.id}|${enableVideo.value}|${spoofClientSetting.value}|${forceOriginalAudio.value}"
                             trackCache.remove(cacheKey)
                             var refreshed: RefreshedStreamUrl? = null
-                            if (streamable.id == "itag_774" || streamable.id == "itag_141") {
+                            if (!pickAudioFallback && (streamable.id == "itag_774" || streamable.id == "itag_141")) {
                                 val prem = runCatching { tryLoadPremiumTrack(track.id, track) }.getOrNull()
                                 val match = prem?.streamables?.firstOrNull { it.id == streamable.id }
                                     ?: prem?.streamables?.firstOrNull { it.kind == Streamable.Kind.Audio }
@@ -742,18 +747,22 @@ val youtubeMusic = extension {
                             }
                             if (refreshed == null) {
                                 for (client in clientOrder()) {
-                                val playerJson = runCatching { api.postPlayer(track.id, client) }.getOrNull() ?: continue
-                                val parsed = InnertubeParsers.parseTrackDetailsAndStreamables(
-                                    playerJson = playerJson,
-                                    fallback = track,
-                                    highQuality = highQuality.value,
-                                    enableVideo = enableVideo.value,
-                                    forceOriginalAudio = forceOriginalAudio.value,
-                                )
-                                val match = parsed.streamables.firstOrNull { it.id == streamable.id }
-                                    ?: parsed.streamables.firstOrNull { it.kind == Streamable.Kind.Audio }
-                                val freshUrl = match?.extras?.get("url")?.takeIf { it.isNotBlank() }
-                                if (freshUrl != null) {
+                                    val playerJson = runCatching { api.postPlayer(track.id, client) }.getOrNull() ?: continue
+                                    val parsed = InnertubeParsers.parseTrackDetailsAndStreamables(
+                                        playerJson = playerJson,
+                                        fallback = track,
+                                        highQuality = highQuality.value,
+                                        enableVideo = enableVideo.value,
+                                        forceOriginalAudio = forceOriginalAudio.value,
+                                    )
+                                    val match = if (pickAudioFallback) {
+                                        parsed.streamables.firstOrNull { it.kind == Streamable.Kind.Audio }
+                                    } else {
+                                        parsed.streamables.firstOrNull { it.id == streamable.id }
+                                            ?: parsed.streamables.firstOrNull { it.kind == streamable.kind }
+                                    }
+                                    val freshUrl = match?.extras?.get("url")?.takeIf { it.isNotBlank() }
+                                    if (freshUrl != null) {
                                         refreshed = RefreshedStreamUrl(
                                             url = freshUrl,
                                             contentLength = match.extras["contentLength"]?.toLongOrNull(),
@@ -765,8 +774,28 @@ val youtubeMusic = extension {
                             refreshed
                         },
                     ),
-                    mimeType = streamable.mimeType ?: "audio/webm",
+                    mimeType = mime,
+                    isVideo = videoStream,
                 )
+
+                val initialLen = streamable.extras["contentLength"]?.toLongOrNull()
+                val pairedAudioUrl = streamable.extras["audioUrl"]?.takeIf { it.isNotBlank() }
+                if (isVideo && pairedAudioUrl != null) {
+                    val audioMime = streamable.extras["audioMime"] ?: "audio/mp4"
+                    val audioLen = streamable.extras["audioContentLength"]?.toLongOrNull()
+                    StreamMedia.Merged(
+                        audio = makeChunked(pairedAudioUrl, audioLen, audioMime, videoStream = false, pickAudioFallback = true),
+                        video = makeChunked(url, initialLen, streamable.mimeType ?: "video/mp4", videoStream = true, pickAudioFallback = false),
+                    )
+                } else {
+                    makeChunked(
+                        initialUrl = url,
+                        initialLen = initialLen,
+                        mime = streamable.mimeType ?: if (isVideo) "video/mp4" else "audio/webm",
+                        videoStream = isVideo,
+                        pickAudioFallback = false,
+                    )
+                }
             } else {
                 InnertubeParsers.streamableToMedia(streamable)
                     ?: throw EchoError.NotSupported.asException("Missing stream URL for ${streamable.id}")
@@ -1132,22 +1161,18 @@ val youtubeMusic = extension {
                 )
             }.getOrNull()
             if (ytmLyric != null) out.add(ytmLyric)
-            // Also try LRCLIB for synced lyrics
-            val artistName = track.artists.firstOrNull()?.name
-            api.fetchLrcLib(track.title, artistName, track.durationMs)?.let { lrcObj ->
-                InnertubeParsers.parseLrcLibContent(lrcObj)?.let { content ->
-                    val id = lrcObj.strOrNull("id") ?: track.id
-                    out.add(
-                        0,
-                        Lyrics(
-                            id = "lrclib_$id",
-                            title = lrcObj.strOrNull("trackName") ?: track.title,
-                            subtitle = "LRCLIB",
-                            content = content,
-                        ),
-                    )
-                }
-            }
+            // Try Unison (unison.boidu.dev) using YTM videoId for word/line-synced lyrics
+            runCatching {
+                val unisonResp = api.fetchUnisonLyrics(track.id, track.title, track.artists.firstOrNull()?.name)
+                    ?: return@runCatching null
+                val content = InnertubeParsers.parseUnisonLyricsContent(unisonResp) ?: return@runCatching null
+                Lyrics(
+                    id = "unison_${track.id}",
+                    title = track.title,
+                    subtitle = "Unison",
+                    content = content,
+                )
+            }.getOrNull()?.let { out.add(0, it) }
             // Fall back to synced YouTube captions (line- or word-synced) when no synced lyrics exist
             if (useCaptionsAsLyrics.value && out.none { it.content is Lyrics.Line || it.content is Lyrics.Word }) {
                 runCatching {

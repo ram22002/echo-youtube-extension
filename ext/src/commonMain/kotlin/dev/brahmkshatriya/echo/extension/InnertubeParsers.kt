@@ -868,6 +868,7 @@ internal object InnertubeParsers {
             f.strOrNull("url") ?: f.intOrNull("itag")?.let { resolvedUrls[it] }
         }
         val bestAudioMime = bestAudio?.strOrNull("mimeType")?.substringBefore(';')?.trim()
+        val bestAudioLength = bestAudio?.strOrNull("contentLength")?.takeIf { it.toLongOrNull() != null }
 
         val adaptiveSet = adaptive.toSet()
         // When Force Original Audio is on, sort original audio tracks (.4 / "original") ahead of
@@ -932,6 +933,7 @@ internal object InnertubeParsers {
                         if (isAdaptiveVideoOnly && bestAudioUrl != null) {
                             put("audioUrl", bestAudioUrl)
                             if (bestAudioMime != null) put("audioMime", bestAudioMime)
+                            if (bestAudioLength != null) put("audioContentLength", bestAudioLength)
                         }
                     },
                 ),
@@ -1357,40 +1359,147 @@ internal object InnertubeParsers {
         return if (lines.isEmpty()) null else Lyrics.Line(lines)
     }
 
-    fun parseLrcLibContent(obj: JsonObject): Lyrics.Content? {
-        val synced = obj.strOrNull("syncedLyrics")
-        if (!synced.isNullOrBlank()) {
-            val lines = parseLrc(synced)
-            if (lines.isNotEmpty()) return Lyrics.Line(lines)
+    fun parseUnisonLyricsContent(root: JsonObject): Lyrics.Content? {
+        val data = root.objOrNull("data") ?: return null
+        val format = data.strOrNull("format")?.lowercase().orEmpty()
+        val raw = data.strOrNull("lyrics")?.takeIf { it.isNotBlank() } ?: return null
+        return when (format) {
+            "ttml" -> parseUnisonTtml(raw)
+            "lrc" -> parseUnisonLrc(raw)
+            else -> Lyrics.Simple(raw)
         }
-        val plain = obj.strOrNull("plainLyrics")
-        if (!plain.isNullOrBlank()) return Lyrics.Simple(plain)
-        return null
     }
 
-    private fun parseLrc(lrc: String): List<Lyrics.LineLyric> {
-        val regex = Regex("""\[(\d{1,2}):(\d{2})(?:\.(\d{1,3}))?]\s*(.*)""")
-        val raw = mutableListOf<Pair<Long, String>>()
-        for (line in lrc.lineSequence()) {
-            val m = regex.find(line) ?: continue
-            val min = m.groupValues[1].toLongOrNull() ?: continue
-            val sec = m.groupValues[2].toLongOrNull() ?: continue
-            val fracStr = m.groupValues[3]
-            val ms = when (fracStr.length) {
-                0 -> 0L
-                1 -> (fracStr.toLongOrNull() ?: 0L) * 100L
-                2 -> (fracStr.toLongOrNull() ?: 0L) * 10L
-                else -> fracStr.take(3).toLongOrNull() ?: 0L
-            }
-            val text = m.groupValues[4].trim()
-            if (text.isNotEmpty()) {
-                raw.add((min * 60_000L + sec * 1_000L + ms) to text)
+    private fun parseTtmlTimeMs(raw: String): Long? {
+        val v = raw.trim()
+        if (v.isEmpty() || v == "indefinite") return null
+        if (v.endsWith("ms")) return v.dropLast(2).toDoubleOrNull()?.toLong()
+        if (v.endsWith("s")) return v.dropLast(1).toDoubleOrNull()?.let { (it * 1000).toLong() }
+        if (v.endsWith("m")) return v.dropLast(1).toDoubleOrNull()?.let { (it * 60_000).toLong() }
+        if (v.endsWith("h")) return v.dropLast(1).toDoubleOrNull()?.let { (it * 3_600_000).toLong() }
+        val parts = v.split(":")
+        return when (parts.size) {
+            2 -> (parts[0].toLongOrNull() ?: return null) * 60_000 +
+                ((parts[1].toDoubleOrNull() ?: return null) * 1000).toLong()
+            3 -> (parts[0].toLongOrNull() ?: return null) * 3_600_000 +
+                (parts[1].toLongOrNull() ?: return null) * 60_000 +
+                ((parts[2].toDoubleOrNull() ?: return null) * 1000).toLong()
+            else -> null
+        }
+    }
+
+    private fun parseUnisonTtml(xml: String): Lyrics.Content? {
+        val pRegex = Regex("""<(?:[A-Za-z0-9_-]+:)?p\b([^>]*)>([\s\S]*?)</(?:[A-Za-z0-9_-]+:)?p>""", RegexOption.IGNORE_CASE)
+        val spanRegex = Regex("""<(?:[A-Za-z0-9_-]+:)?span\b([^>]*)>([\s\S]*?)</(?:[A-Za-z0-9_-]+:)?span>""", RegexOption.IGNORE_CASE)
+        val attrRegex = Regex("""([A-Za-z0-9_:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
+        val tagRegex = Regex("""<[^>]+>""")
+
+        fun attrs(raw: String): Map<String, String> = buildMap {
+            for (m in attrRegex.findAll(raw)) {
+                val k = m.groupValues[1].substringAfter(':')
+                val v = m.groupValues[2].ifEmpty { m.groupValues[3] }
+                put(k, v)
             }
         }
-        val sorted = raw.sortedBy { it.first }
-        return sorted.mapIndexed { i, (start, text) ->
-            val end = sorted.getOrNull(i + 1)?.first ?: (start + 4_000L)
-            Lyrics.LineLyric(startMs = start, endMs = end.coerceAtLeast(start + 100L), text = text)
+        fun clean(s: String): String = tagRegex.replace(s, "")
+            .replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">")
+            .replace("&quot;", "\"").replace("&apos;", "'").replace("&#39;", "'")
+            .replace(Regex("""\s+"""), " ").trim()
+
+        data class ParsedP(val start: Long, val end: Long, val text: String, val tokens: List<Lyrics.TimedToken>)
+        val items = mutableListOf<ParsedP>()
+        for (pm in pRegex.findAll(xml)) {
+            val pa = attrs(pm.groupValues[1])
+            val start = pa["begin"]?.let(::parseTtmlTimeMs) ?: continue
+            val body = pm.groupValues[2]
+            val text = clean(body)
+            if (text.isEmpty()) continue
+            val spanMatches = spanRegex.findAll(body).toList()
+            val tokens = spanMatches.mapIndexedNotNull { idx, sm ->
+                val sa = attrs(sm.groupValues[1])
+                val ws = sa["begin"]?.let(::parseTtmlTimeMs) ?: return@mapIndexedNotNull null
+                val we = sa["end"]?.let(::parseTtmlTimeMs)
+                    ?: sa["dur"]?.let(::parseTtmlTimeMs)?.let { ws + it }
+                    ?: ws
+                val wt = clean(sm.groupValues[2])
+                if (wt.isEmpty()) return@mapIndexedNotNull null
+                val nextStart = spanMatches.getOrNull(idx + 1)?.range?.first
+                val hasSpace = (nextStart != null && sm.groupValues[2].lastOrNull()?.isWhitespace() == true) ||
+                    (nextStart != null && nextStart > sm.range.last + 1 && body.substring(sm.range.last + 1, nextStart).any { it.isWhitespace() })
+                Lyrics.TimedToken(
+                    text = if (hasSpace) "$wt " else wt,
+                    startMs = ws,
+                    endMs = maxOf(we, ws + 1),
+                )
+            }.sortedBy { it.startMs }
+            val end = pa["end"]?.let(::parseTtmlTimeMs)
+                ?: pa["dur"]?.let(::parseTtmlTimeMs)?.let { start + it }
+                ?: tokens.lastOrNull()?.endMs
+                ?: (start + 4_000L)
+            items += ParsedP(start, maxOf(end, start + 1), text, tokens)
+        }
+        if (items.isEmpty()) return null
+        val sorted = items.sortedBy { it.start }
+        return if (sorted.any { it.tokens.size > 1 }) {
+            Lyrics.Word(sorted.map { Lyrics.WordsLyric(it.start, it.end, it.tokens) })
+        } else {
+            Lyrics.Line(sorted.map { Lyrics.LineLyric(it.start, it.end, it.text) })
+        }
+    }
+
+    private fun parseUnisonLrc(lrc: String): Lyrics.Content? {
+        val stampRegex = Regex("""\[(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?]""")
+        val inlineRegex = Regex("""<(\d{1,3}):(\d{1,2})(?:[.:](\d{1,3}))?>""")
+        fun toMs(m: MatchResult): Long? {
+            val min = m.groupValues[1].toLongOrNull() ?: return null
+            val sec = m.groupValues[2].toLongOrNull() ?: return null
+            val f = m.groupValues[3]
+            val ms = when (f.length) {
+                0 -> 0L
+                1 -> (f.toLongOrNull() ?: 0L) * 100L
+                2 -> (f.toLongOrNull() ?: 0L) * 10L
+                else -> f.take(3).toLongOrNull() ?: 0L
+            }
+            return min * 60_000L + sec * 1_000L + ms
+        }
+        data class LrcRow(val start: Long, val text: String, val tokens: List<Lyrics.TimedToken>)
+        val rows = mutableListOf<LrcRow>()
+        for (raw in lrc.lineSequence()) {
+            val stamps = stampRegex.findAll(raw).mapNotNull(::toMs).toList()
+            if (stamps.isEmpty()) continue
+            val content = stampRegex.replace(raw, "").trim()
+            if (content.isEmpty()) continue
+            val inlines = inlineRegex.findAll(content).toList()
+            val plain = inlineRegex.replace(content, "").trim()
+            val tokens = if (inlines.isNotEmpty()) {
+                inlines.mapIndexedNotNull { i, m ->
+                    val ws = toMs(m) ?: return@mapIndexedNotNull null
+                    val from = m.range.last + 1
+                    val to = inlines.getOrNull(i + 1)?.range?.first ?: content.length
+                    if (to <= from) return@mapIndexedNotNull null
+                    val we = inlines.getOrNull(i + 1)?.let(::toMs) ?: (ws + 1)
+                    Lyrics.TimedToken(text = content.substring(from, to), startMs = ws, endMs = maxOf(we, ws + 1))
+                }
+            } else {
+                emptyList()
+            }
+            for (s in stamps) rows += LrcRow(s, plain.ifEmpty { content }, tokens)
+        }
+        if (rows.isEmpty()) {
+            val plainText = lrc.lines().map { it.trim() }.filter { it.isNotEmpty() }.joinToString("\n")
+            return plainText.takeIf { it.isNotEmpty() }?.let { Lyrics.Simple(it) }
+        }
+        val sorted = rows.sortedBy { it.start }
+        return if (sorted.any { it.tokens.size > 1 }) {
+            Lyrics.Word(sorted.mapIndexed { i, r ->
+                val end = sorted.getOrNull(i + 1)?.start ?: (r.start + 5_000L)
+                Lyrics.WordsLyric(r.start, maxOf(end, r.start + 1), r.tokens)
+            })
+        } else {
+            Lyrics.Line(sorted.mapIndexed { i, r ->
+                val end = sorted.getOrNull(i + 1)?.start ?: (r.start + 5_000L)
+                Lyrics.LineLyric(r.start, maxOf(end, r.start + 1), r.text)
+            })
         }
     }
 
