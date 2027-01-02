@@ -12,14 +12,18 @@ import dev.brahmkshatriya.echo.models.EchoError
 import dev.brahmkshatriya.echo.models.FormField
 import dev.brahmkshatriya.echo.models.ImageSource
 import dev.brahmkshatriya.echo.models.Lyrics
+import dev.brahmkshatriya.echo.models.MediaCardStyle
 import dev.brahmkshatriya.echo.models.Playlist
 import dev.brahmkshatriya.echo.models.Radio
 import dev.brahmkshatriya.echo.models.FeedItem
+import dev.brahmkshatriya.echo.models.SectionLayout
 import dev.brahmkshatriya.echo.models.Track
 import dev.brahmkshatriya.echo.models.WebProfile
 import dev.brahmkshatriya.echo.models.asException
+import dev.brahmkshatriya.echo.models.mediaItems
 import dev.brahmkshatriya.echo.models.toFeedPage
 import dev.brahmkshatriya.echo.models.toImageSource
+import dev.brahmkshatriya.echo.models.toSection
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -104,8 +108,7 @@ val youtubeMusic = extension {
         for (item in items) {
             when (item) {
                 is FeedItem.Media -> out.add(item.item.id)
-                is FeedItem.Section -> item.items.forEach { out.add(it.id) }
-                is FeedItem.TrackList -> item.tracks.forEach { out.add(it.id) }
+                is FeedItem.Section -> item.items.forEach { if (it is FeedItem.Media) out.add(it.item.id) }
                 else -> {}
             }
         }
@@ -311,7 +314,7 @@ val youtubeMusic = extension {
                                 for (item in parsed.items) {
                                     val candidates = when (item) {
                                         is FeedItem.Media -> listOf(item.item)
-                                        is FeedItem.Section -> item.items
+                                        is FeedItem.Section -> item.mediaItems()
                                         else -> emptyList()
                                     }
                                     for (c in candidates) {
@@ -437,9 +440,7 @@ val youtubeMusic = extension {
                     if (cursor.isNullOrBlank()) {
                         val (trending, rest) = page.items.partition { item ->
                             val title = when (item) {
-                                is FeedItem.TrackList -> item.title
                                 is FeedItem.Section -> item.title
-                                is FeedItem.Categories -> item.title
                                 is FeedItem.Header -> item.title
                                 else -> ""
                             }
@@ -658,10 +659,11 @@ val youtubeMusic = extension {
                 val upNext = InnertubeParsers.parseRadioTracks(nextResp, highQuality.value)
                 if (upNext.items.isNotEmpty()) {
                     listOf(
-                        FeedItem.TrackList(
+                        upNext.items.toSection(
                             id = "up_next_${track.id}",
                             title = "Up Next",
-                            tracks = upNext.items,
+                            style = MediaCardStyle.Row,
+                            layout = SectionLayout.Vertical,
                         ),
                     ).toFeedPage()
                 } else {
@@ -696,7 +698,7 @@ val youtubeMusic = extension {
         for (item in items) {
             val candidates = when (item) {
                 is FeedItem.Media -> listOf(item.item)
-                is FeedItem.Section -> item.items
+                is FeedItem.Section -> item.mediaItems()
                 else -> emptyList()
             }
             for (c in candidates) {
@@ -755,10 +757,11 @@ val youtubeMusic = extension {
                     )
                     if (episodes.items.isNotEmpty()) {
                         listOf(
-                            FeedItem.TrackList(
+                            episodes.items.toSection(
                                 id = "episodes_$bid",
                                 title = show.title,
-                                tracks = episodes.items,
+                                style = MediaCardStyle.Row,
+                                layout = SectionLayout.Vertical,
                             ),
                         ).toFeedPage(nextCursor = episodes.nextCursor)
                     } else {

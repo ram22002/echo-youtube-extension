@@ -2,24 +2,28 @@ package dev.brahmkshatriya.echo.extension
 
 import dev.brahmkshatriya.echo.models.Album
 import dev.brahmkshatriya.echo.models.Artist
-import dev.brahmkshatriya.echo.models.CategoryColor
+import dev.brahmkshatriya.echo.models.CardColor
 import dev.brahmkshatriya.echo.models.FeedPage
 import dev.brahmkshatriya.echo.models.FeedRef
 import dev.brahmkshatriya.echo.models.ImageSource
 import dev.brahmkshatriya.echo.models.ItemAction
 import dev.brahmkshatriya.echo.models.Lyrics
+import dev.brahmkshatriya.echo.models.MediaCardStyle
 import dev.brahmkshatriya.echo.models.MediaItem
 import dev.brahmkshatriya.echo.models.PartialDate
 import dev.brahmkshatriya.echo.models.Playlist
 import dev.brahmkshatriya.echo.models.QuickSearchItem
 import dev.brahmkshatriya.echo.models.Radio
 import dev.brahmkshatriya.echo.models.FeedItem
+import dev.brahmkshatriya.echo.models.SectionLayout
 import dev.brahmkshatriya.echo.models.StreamMedia
 import dev.brahmkshatriya.echo.models.Streamable
 import dev.brahmkshatriya.echo.models.Tab
 import dev.brahmkshatriya.echo.models.Track
+import dev.brahmkshatriya.echo.models.toFeedItem
 import dev.brahmkshatriya.echo.models.toFeedPage
 import dev.brahmkshatriya.echo.models.toImageSource
+import dev.brahmkshatriya.echo.models.toSection
 import dev.brahmkshatriya.echo.models.toStreamMedia
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
@@ -353,12 +357,11 @@ internal object InnertubeParsers {
                 val categories = parseNavButtonCategories(rawContents)
                 if (categories.isNotEmpty()) {
                     out.add(
-                        FeedItem.Categories(
+                        categories.toSection(
                             id = "cats_${idx}_${title.orEmpty()}",
                             title = title.orEmpty(),
                             subtitle = subtitle,
-                            layout = FeedItem.Layout.Horizontal,
-                            categories = categories,
+                            layout = SectionLayout.Horizontal(),
                             more = moreRef,
                         ),
                     )
@@ -373,21 +376,21 @@ internal object InnertubeParsers {
                         val allTracks = items.filterIsInstance<Track>()
                         if (isListCarousel && allTracks.size == items.size && !title.isNullOrBlank()) {
                             out.add(
-                                FeedItem.TrackList(
+                                allTracks.toSection(
                                     id = "tracks_${idx}_$title",
                                     title = title,
                                     subtitle = subtitle,
-                                    tracks = allTracks,
+                                    style = MediaCardStyle.Row,
+                                    layout = SectionLayout.Horizontal(rows = 4),
                                     more = moreRef,
                                 ),
                             )
                         } else {
                             out.add(
-                                FeedItem.Section(
+                                items.toSection(
                                     id = "carousel_${idx}_${title.orEmpty()}",
                                     title = title.orEmpty(),
                                     subtitle = subtitle,
-                                    items = items,
                                     more = moreRef,
                                 ),
                             )
@@ -419,21 +422,21 @@ internal object InnertubeParsers {
                         val allTracks = items.filterIsInstance<Track>()
                         if (allTracks.size == items.size && title != null) {
                             out.add(
-                                FeedItem.TrackList(
+                                allTracks.toSection(
                                     id = "tracks_${idx}_$title",
-                                    title = title.orEmpty(),
+                                    title = title,
                                     subtitle = subtitle,
-                                    tracks = allTracks,
+                                    style = MediaCardStyle.Row,
+                                    layout = SectionLayout.Vertical,
                                     more = moreRef,
                                 ),
                             )
                         } else if (title != null) {
                             out.add(
-                                FeedItem.Section(
+                                items.toSection(
                                     id = "shelf_${idx}_$title",
-                                    title = title.orEmpty(),
+                                    title = title,
                                     subtitle = subtitle,
-                                    items = items,
                                     more = moreRef,
                                 ),
                             )
@@ -460,11 +463,10 @@ internal object InnertubeParsers {
                 val categories = parseNavButtonCategories(rawItems)
                 if (categories.isNotEmpty()) {
                     out.add(
-                        FeedItem.Categories(
+                        categories.toSection(
                             id = "grid_cats_${idx}_${title.orEmpty()}",
                             title = title.orEmpty(),
-                            layout = FeedItem.Layout.Grid,
-                            categories = categories,
+                            layout = SectionLayout.Grid,
                         ),
                     )
                 } else {
@@ -472,11 +474,10 @@ internal object InnertubeParsers {
                     if (items.isNotEmpty()) {
                         if (title != null) {
                             out.add(
-                                FeedItem.Section(
+                                items.toSection(
                                     id = "grid_${idx}_$title",
-                                    title = title.orEmpty(),
-                                    layout = FeedItem.Layout.Grid,
-                                    items = items,
+                                    title = title,
+                                    layout = SectionLayout.Grid,
                                 ),
                             )
                         } else {
@@ -519,7 +520,7 @@ internal object InnertubeParsers {
                             title = card.objOrNull("header")
                                 ?.objOrNull("musicCardShelfHeaderBasicRenderer")
                                 ?.objOrNull("title")?.joinedRuns() ?: "More results",
-                            items = subItems,
+                            items = subItems.map(MediaItem::toFeedItem),
                         ),
                     )
                 }
@@ -555,7 +556,7 @@ internal object InnertubeParsers {
                 FeedItem.Category(
                     id = params ?: "${bid}_$idx",
                     title = text,
-                    backgroundColor = hexColor?.let { CategoryColor.Custom(it) } ?: CategoryColor.None,
+                    backgroundColor = hexColor?.let { CardColor.Custom(it) } ?: CardColor.None,
                     feed = FeedRef(
                         id = bid,
                         title = text,
