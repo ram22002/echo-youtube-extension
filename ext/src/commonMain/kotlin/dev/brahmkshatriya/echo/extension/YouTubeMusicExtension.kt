@@ -194,6 +194,7 @@ val youtubeMusic = extension {
     auth {
         onAccountChanged { account, secrets ->
             api.setCachedCookie(if (account != null) secrets[CREDENTIAL_COOKIE_KEY] else null)
+            api.isPremium = account?.extras?.get("is_premium")?.toBooleanStrictOrNull()
             if (account == null) {
                 likedTrackIds.clear()
                 savedContainerIds.clear()
@@ -549,6 +550,33 @@ val youtubeMusic = extension {
         trackCache[cacheKey] = loaded to (nowMs + trackCacheTtlMs)
     }
 
+    suspend fun tryLoadPremiumTrack(videoId: String, fallback: Track): Track? {
+        if (!api.isLoggedIn() || api.isPremium != true) return null
+        val (jsUrl, sts) = api.ensureWebPlayerConfig() ?: return null
+        val playerJson = runCatching {
+            api.postPlayer(videoId, SpoofClient.WEB_REMIX, signatureTimestamp = sts)
+        }.getOrNull() ?: return null
+        val adaptive = playerJson.objOrNull("streamingData")?.arrOrNull("adaptiveFormats") ?: return null
+        val premiumInputs = adaptive.mapNotNull { el ->
+            val obj = el.objOrNull() ?: return@mapNotNull null
+            val itag = obj.intOrNull("itag") ?: return@mapNotNull null
+            if (itag != 774 && itag != 141) return@mapNotNull null
+            extractCipherInput(obj)
+        }
+        if (premiumInputs.isEmpty()) return null
+        val solved = solveWebViewCipherBatch(webView, jsUrl, premiumInputs, this@extension.log)
+        val loaded = InnertubeParsers.parseTrackDetailsAndStreamables(
+            playerJson = playerJson,
+            fallback = fallback,
+            highQuality = highQuality.value,
+            enableVideo = enableVideo.value,
+            resolvedUrls = solved,
+        )
+        return loaded.takeIf { t ->
+            t.streamables.any { it.id == "itag_774" || it.id == "itag_141" }
+        }
+    }
+
     tracks {
         load { partial ->
             val cacheKey = "${partial.id}|${enableVideo.value}|${spoofClientSetting.value}"
@@ -593,8 +621,20 @@ val youtubeMusic = extension {
                         putCachedTrack(cacheKey, finalTrack, nowMs)
                         return finalTrack
                     }
+                    val premiumTrack = if (
+                        spoofClientSetting.value == "auto" ||
+                        spoofClientSetting.value == SpoofClient.WEB_REMIX.id
+                    ) {
+                        runCatching { tryLoadPremiumTrack(partial.id, partial) }.getOrNull()
+                    } else {
+                        null
+                    }
+                    if (premiumTrack != null) {
+                        return@withLock finalizeTrack(premiumTrack)
+                    }
+
                     val remaining = if (spoofClientSetting.value == "auto" && clients.size >= 2) {
-                        val fastLanes = listOf(SpoofClient.VISIONOS, SpoofClient.ANDROID_VR)
+                        val fastLanes = listOf(SpoofClient.VISIONOS, SpoofClient.ANDROID_VR, SpoofClient.IOS)
                         val raced = coroutineScope {
                             val winner = CompletableDeferred<Track>()
                             val done = CompletableDeferred<Unit>()
@@ -679,7 +719,20 @@ val youtubeMusic = extension {
                             val cacheKey = "${track.id}|${enableVideo.value}|${spoofClientSetting.value}"
                             trackCache.remove(cacheKey)
                             var refreshed: RefreshedStreamUrl? = null
-                            for (client in clientOrder()) {
+                            if (streamable.id == "itag_774" || streamable.id == "itag_141") {
+                                val prem = runCatching { tryLoadPremiumTrack(track.id, track) }.getOrNull()
+                                val match = prem?.streamables?.firstOrNull { it.id == streamable.id }
+                                    ?: prem?.streamables?.firstOrNull { it.kind == Streamable.Kind.Audio }
+                                val freshUrl = match?.extras?.get("url")?.takeIf { it.isNotBlank() }
+                                if (freshUrl != null) {
+                                    refreshed = RefreshedStreamUrl(
+                                        url = freshUrl,
+                                        contentLength = match.extras["contentLength"]?.toLongOrNull(),
+                                    )
+                                }
+                            }
+                            if (refreshed == null) {
+                                for (client in clientOrder()) {
                                 val playerJson = runCatching { api.postPlayer(track.id, client) }.getOrNull() ?: continue
                                 val parsed = InnertubeParsers.parseTrackDetailsAndStreamables(
                                     playerJson = playerJson,
@@ -691,11 +744,12 @@ val youtubeMusic = extension {
                                     ?: parsed.streamables.firstOrNull { it.kind == Streamable.Kind.Audio }
                                 val freshUrl = match?.extras?.get("url")?.takeIf { it.isNotBlank() }
                                 if (freshUrl != null) {
-                                    refreshed = RefreshedStreamUrl(
-                                        url = freshUrl,
-                                        contentLength = match.extras["contentLength"]?.toLongOrNull(),
-                                    )
-                                    break
+                                        refreshed = RefreshedStreamUrl(
+                                            url = freshUrl,
+                                            contentLength = match.extras["contentLength"]?.toLongOrNull(),
+                                        )
+                                        break
+                                    }
                                 }
                             }
                             refreshed
@@ -745,7 +799,34 @@ val youtubeMusic = extension {
             val resp = api.browse(browseId = album.id)
             InnertubeParsers.parseAlbumHeaderAndTracks(resp, album, highQuality.value).first
         }
-        tracks { album, _ ->
+        suspend fun tryLoadPremiumTrack(videoId: String, fallback: Track): Track? {
+        if (!api.isLoggedIn() || api.isPremium != true) return null
+        val (jsUrl, sts) = api.ensureWebPlayerConfig() ?: return null
+        val playerJson = runCatching {
+            api.postPlayer(videoId, SpoofClient.WEB_REMIX, signatureTimestamp = sts)
+        }.getOrNull() ?: return null
+        val adaptive = playerJson.objOrNull("streamingData")?.arrOrNull("adaptiveFormats") ?: return null
+        val premiumInputs = adaptive.mapNotNull { el ->
+            val obj = el.objOrNull() ?: return@mapNotNull null
+            val itag = obj.intOrNull("itag") ?: return@mapNotNull null
+            if (itag != 774 && itag != 141) return@mapNotNull null
+            extractCipherInput(obj)
+        }
+        if (premiumInputs.isEmpty()) return null
+        val solved = solveWebViewCipherBatch(webView, jsUrl, premiumInputs, this@extension.log)
+        val loaded = InnertubeParsers.parseTrackDetailsAndStreamables(
+            playerJson = playerJson,
+            fallback = fallback,
+            highQuality = highQuality.value,
+            enableVideo = enableVideo.value,
+            resolvedUrls = solved,
+        )
+        return loaded.takeIf { t ->
+            t.streamables.any { it.id == "itag_774" || it.id == "itag_141" }
+        }
+    }
+
+    tracks { album, _ ->
             val resp = api.browse(browseId = album.id)
             InnertubeParsers.parseAlbumHeaderAndTracks(resp, album, highQuality.value).second.toFeedPage()
         }
@@ -850,7 +931,34 @@ val youtubeMusic = extension {
             val resp = api.browse(browseId = bid)
             InnertubeParsers.parsePlaylistHeaderAndTracks(resp, playlist, highQuality.value).first
         }
-        tracks { playlist, cursor ->
+        suspend fun tryLoadPremiumTrack(videoId: String, fallback: Track): Track? {
+        if (!api.isLoggedIn() || api.isPremium != true) return null
+        val (jsUrl, sts) = api.ensureWebPlayerConfig() ?: return null
+        val playerJson = runCatching {
+            api.postPlayer(videoId, SpoofClient.WEB_REMIX, signatureTimestamp = sts)
+        }.getOrNull() ?: return null
+        val adaptive = playerJson.objOrNull("streamingData")?.arrOrNull("adaptiveFormats") ?: return null
+        val premiumInputs = adaptive.mapNotNull { el ->
+            val obj = el.objOrNull() ?: return@mapNotNull null
+            val itag = obj.intOrNull("itag") ?: return@mapNotNull null
+            if (itag != 774 && itag != 141) return@mapNotNull null
+            extractCipherInput(obj)
+        }
+        if (premiumInputs.isEmpty()) return null
+        val solved = solveWebViewCipherBatch(webView, jsUrl, premiumInputs, this@extension.log)
+        val loaded = InnertubeParsers.parseTrackDetailsAndStreamables(
+            playerJson = playerJson,
+            fallback = fallback,
+            highQuality = highQuality.value,
+            enableVideo = enableVideo.value,
+            resolvedUrls = solved,
+        )
+        return loaded.takeIf { t ->
+            t.streamables.any { it.id == "itag_774" || it.id == "itag_141" }
+        }
+    }
+
+    tracks { playlist, cursor ->
             val bid = normalizePlaylistBrowseId(playlist.id)
             val resp = if (!cursor.isNullOrBlank()) {
                 api.browse(continuation = cursor)
@@ -954,7 +1062,34 @@ val youtubeMusic = extension {
                 else -> throw EchoError.NotSupported.asException("Cannot start radio from ${item::class.simpleName}")
             }
         }
-        tracks { radio, cursor ->
+        suspend fun tryLoadPremiumTrack(videoId: String, fallback: Track): Track? {
+        if (!api.isLoggedIn() || api.isPremium != true) return null
+        val (jsUrl, sts) = api.ensureWebPlayerConfig() ?: return null
+        val playerJson = runCatching {
+            api.postPlayer(videoId, SpoofClient.WEB_REMIX, signatureTimestamp = sts)
+        }.getOrNull() ?: return null
+        val adaptive = playerJson.objOrNull("streamingData")?.arrOrNull("adaptiveFormats") ?: return null
+        val premiumInputs = adaptive.mapNotNull { el ->
+            val obj = el.objOrNull() ?: return@mapNotNull null
+            val itag = obj.intOrNull("itag") ?: return@mapNotNull null
+            if (itag != 774 && itag != 141) return@mapNotNull null
+            extractCipherInput(obj)
+        }
+        if (premiumInputs.isEmpty()) return null
+        val solved = solveWebViewCipherBatch(webView, jsUrl, premiumInputs, this@extension.log)
+        val loaded = InnertubeParsers.parseTrackDetailsAndStreamables(
+            playerJson = playerJson,
+            fallback = fallback,
+            highQuality = highQuality.value,
+            enableVideo = enableVideo.value,
+            resolvedUrls = solved,
+        )
+        return loaded.takeIf { t ->
+            t.streamables.any { it.id == "itag_774" || it.id == "itag_141" }
+        }
+    }
+
+    tracks { radio, cursor ->
             val resp = if (!cursor.isNullOrBlank()) {
                 api.next(continuation = cursor)
             } else {

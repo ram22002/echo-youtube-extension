@@ -844,6 +844,7 @@ internal object InnertubeParsers {
         fallback: Track,
         highQuality: Boolean,
         enableVideo: Boolean,
+        resolvedUrls: Map<Int, String> = emptyMap(),
     ): Track {
         val details = playerJson.objOrNull("videoDetails")
         val streaming = playerJson.objOrNull("streamingData")
@@ -855,10 +856,16 @@ internal object InnertubeParsers {
         // Find best audio-only stream so adaptive video-only streams can be merged with audio
         val audioCandidates = adaptive
             .mapNotNull { it.objOrNull() }
-            .filter { f -> f.strOrNull("url") != null && f.strOrNull("mimeType")?.startsWith("audio/") == true }
+            .filter { f ->
+                val itag = f.intOrNull("itag")
+                (f.strOrNull("url") ?: itag?.let { id -> resolvedUrls[id] }) != null &&
+                    f.strOrNull("mimeType")?.startsWith("audio/") == true
+            }
         val bestAudio = audioCandidates
             .maxByOrNull { f -> f.intOrNull("averageBitrate") ?: f.intOrNull("bitrate") ?: 0 }
-        val bestAudioUrl = bestAudio?.strOrNull("url")
+        val bestAudioUrl = bestAudio?.let { f ->
+            f.strOrNull("url") ?: f.intOrNull("itag")?.let { resolvedUrls[it] }
+        }
         val bestAudioMime = bestAudio?.strOrNull("mimeType")?.substringBefore(';')?.trim()
 
         val adaptiveSet = adaptive.toSet()
@@ -866,7 +873,7 @@ internal object InnertubeParsers {
             val f = el.objOrNull() ?: continue
             val itag = f.intOrNull("itag") ?: continue
             val mimeRaw = f.strOrNull("mimeType") ?: continue
-            val url = f.strOrNull("url") ?: continue // skip cipher-only formats on Wasm (no Rhino)
+            val url = f.strOrNull("url") ?: resolvedUrls[itag] ?: continue
             val isAudio = mimeRaw.startsWith("audio/")
             if (!isAudio && !enableVideo) continue
             val isAdaptiveVideoOnly = !isAudio && el in adaptiveSet

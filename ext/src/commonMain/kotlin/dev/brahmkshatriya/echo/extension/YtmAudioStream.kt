@@ -1,10 +1,13 @@
 package dev.brahmkshatriya.echo.extension
 
 import dev.brahmkshatriya.echo.dsl.EchoLogger
+import dev.brahmkshatriya.echo.dsl.EchoWebView
 import dev.brahmkshatriya.echo.models.ByteChunkReader
 import dev.brahmkshatriya.echo.models.EchoError
 import dev.brahmkshatriya.echo.models.PlatformKind
 import dev.brahmkshatriya.echo.models.SeekableByteStream
+import dev.brahmkshatriya.echo.models.WebProfile
+import dev.brahmkshatriya.echo.models.WebViewTask
 import dev.brahmkshatriya.echo.models.asException
 import io.ktor.client.HttpClient
 import io.ktor.client.plugins.timeout
@@ -12,9 +15,17 @@ import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.statement.bodyAsBytes
 import io.ktor.http.HttpHeaders
+import io.ktor.http.decodeURLQueryComponent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.put
 import kotlin.time.Clock
 
 internal enum class PlayabilityIssue {
@@ -90,6 +101,148 @@ internal fun PlayabilityStatus.toException(videoId: String): Exception {
                 (why.takeIf { it.isNotBlank() }?.let { " ($it)" } ?: ""),
         ).asException()
     }
+}
+
+internal data class CipherInput(
+    val itag: Int,
+    val url: String,
+    val sp: String = "",
+    val s: String = "",
+)
+
+internal fun extractCipherInput(formatObj: JsonObject): CipherInput? {
+    val itag = formatObj.intOrNull("itag") ?: return null
+    formatObj.strOrNull("url")?.takeIf { it.isNotBlank() }?.let { directUrl ->
+        return CipherInput(itag = itag, url = directUrl)
+    }
+    val raw = formatObj.strOrNull("signatureCipher")?.takeIf { it.isNotBlank() }
+        ?: formatObj.strOrNull("cipher")?.takeIf { it.isNotBlank() }
+        ?: return null
+    var url = ""
+    var sp = "sig"
+    var s = ""
+    for (part in raw.split('&')) {
+        val eq = part.indexOf('=')
+        if (eq <= 0) continue
+        val k = part.substring(0, eq)
+        val v = part.substring(eq + 1).decodeURLQueryComponent()
+        when (k) {
+            "url" -> url = v
+            "sp" -> if (v.isNotBlank()) sp = v
+            "s" -> s = v
+        }
+    }
+    return if (url.isNotBlank()) CipherInput(itag = itag, url = url, sp = sp, s = s) else null
+}
+
+internal suspend fun solveWebViewCipherBatch(
+    webView: EchoWebView,
+    jsUrl: String,
+    inputs: List<CipherInput>,
+    logger: EchoLogger? = null,
+): Map<Int, String> {
+    if (inputs.isEmpty()) return emptyMap()
+    val jsPath = jsUrl.indexOf("/s/player/").let { if (it >= 0) jsUrl.substring(it) else jsUrl }
+    val inputsJson = buildJsonArray {
+        for (item in inputs) {
+            add(buildJsonObject {
+                put("u", item.url)
+                put("sp", item.sp)
+                put("s", item.s)
+            })
+        }
+    }.toString()
+    val encodedPath = JsonPrimitive(jsPath).toString()
+    val script = """
+(function(){
+  if (window.__echoYtmSolved) return;
+  window.__echoYtmSolved = true;
+  var sent = false;
+  function send(obj){
+    if (sent) return; sent = true;
+    try { window.__echoYtmResult = obj; } catch(e){}
+    try { window.webviewKmp.postMessage(JSON.stringify(obj)); } catch(e){}
+  }
+  var timer = setTimeout(function(){ send({error:"js_timeout"}); }, 12000);
+  (async function(){
+    try {
+      var resp = await fetch($encodedPath, {credentials:"omit"});
+      if (!resp.ok) { send({error:"fetch_"+resp.status}); return; }
+      var js = await resp.text();
+      var m = js.match(/([a-zA-Z0-9_\u0024]+)=function\(([a-zA-Z0-9_\u0024]+),([a-zA-Z0-9_\u0024]+)="",([a-zA-Z0-9_\u0024]+)=""\)\{\2=new\s+[a-zA-Z0-9_.\u0024]+\(\2,!0\);\2\.set\("alr","yes"\)/);
+      if (!m) { send({error:"no_url_builder"}); return; }
+      var tailIdx = js.lastIndexOf("})(_yt_player)");
+      if (tailIdx < 0) { send({error:"no_iife_end"}); return; }
+      var patched = js.slice(0, tailIdx) + ";g.__echo_wg=" + m[1] + ";" + js.slice(tailIdx);
+      (0, eval)(patched);
+      var wg = window._yt_player && window._yt_player.__echo_wg;
+      if (typeof wg !== "function") { send({error:"wg_not_fn"}); return; }
+      var inputs = $inputsJson, out = [], urlMethod = null;
+      for (var i = 0; i < inputs.length; i++) {
+        var it = inputs[i];
+        try {
+          var obj = wg(it.u, it.sp || "", it.s || "");
+          if (!urlMethod && obj) {
+            var keys = Object.getOwnPropertyNames(Object.getPrototypeOf(obj));
+            for (var j = 0; j < keys.length; j++) {
+              if (keys[j] === "constructor") continue;
+              try {
+                var v = obj[keys[j]]();
+                if (typeof v === "string" && v.indexOf("https://") === 0) { urlMethod = keys[j]; break; }
+              } catch(_){}
+            }
+          }
+          var solved = (urlMethod && obj && typeof obj[urlMethod] === "function") ? obj[urlMethod]() : null;
+          out.push(typeof solved === "string" && solved.indexOf("https://") === 0 ? solved : null);
+        } catch(_) { out.push(null); }
+      }
+      send({urls: out});
+    } catch(err) { send({error: String(err && err.message ? err.message : err)}); }
+    finally { clearTimeout(timer); }
+  })();
+})();
+    """.trimIndent()
+
+    val result = try {
+        webView.run(
+            WebViewTask(
+                url = "https://music.youtube.com/robots.txt",
+                userAgent = SpoofClient.WEB_REMIX.userAgent,
+                profile = WebProfile.Persistent("ytm-js-solver"),
+                interactive = false,
+                userScripts = listOf(script),
+                awaitPostMessage = true,
+                evaluateJsOnStop = "(function(){ return window.__echoYtmResult || null; })()",
+            ),
+        )
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        logger?.warn("WebView JS cipher solver failed: ${e.message}")
+        return emptyMap()
+    }
+
+    val json = Json { ignoreUnknownKeys = true }
+    fun parseObj(raw: String?): JsonObject? {
+        val t = raw?.trim()?.takeIf { it.isNotEmpty() && it != "null" } ?: return null
+        val el = runCatching { json.parseToJsonElement(t) }.getOrNull() ?: return null
+        if (el is JsonObject) return el
+        val inner = (el as? JsonPrimitive)?.contentOrNull?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return runCatching { json.parseToJsonElement(inner) as? JsonObject }.getOrNull()
+    }
+
+    val payload = parseObj(result.jsResult) ?: result.messages.lastOrNull()?.let(::parseObj) ?: return emptyMap()
+    payload.strOrNull("error")?.let {
+        logger?.warn("WebView JS cipher solver error: $it")
+        return emptyMap()
+    }
+    val urls = payload["urls"] as? JsonArray ?: return emptyMap()
+    val resolved = linkedMapOf<Int, String>()
+    for (i in inputs.indices) {
+        val u = (urls.getOrNull(i) as? JsonPrimitive)?.contentOrNull?.takeIf { it.startsWith("https://") }
+        if (u != null) resolved[inputs[i].itag] = u
+    }
+    return resolved
 }
 
 internal fun isGoogleVideoUrl(url: String): Boolean {

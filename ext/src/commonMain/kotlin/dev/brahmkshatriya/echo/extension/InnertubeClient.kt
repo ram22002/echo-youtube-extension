@@ -26,6 +26,7 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 
 import kotlin.random.Random
 import kotlin.time.Clock
@@ -50,9 +51,13 @@ internal class InnertubeClient(
 
     private var cachedVisitorData: String? = null
     private var cachedCookie: String? = null
+    private var cachedWebJsUrl: String? = null
+    private var cachedSts: Int? = null
+    var isPremium: Boolean? = null
 
     fun setCachedCookie(cookie: String?) {
         cachedCookie = cookie?.takeIf { it.isNotBlank() }
+        if (cachedCookie == null) isPremium = null
     }
 
     suspend fun getCookie(): String? {
@@ -157,9 +162,39 @@ internal class InnertubeClient(
         return parsed
     }
 
+    suspend fun ensureWebPlayerConfig(): Pair<String, Int>? {
+        val existingJs = cachedWebJsUrl
+        val existingSts = cachedSts
+        if (existingJs != null && existingSts != null) return existingJs to existingSts
+
+        val html = runCatching {
+            val cookie = getCookie()
+            val resp = http.get("https://music.youtube.com/") {
+                header("User-Agent", SpoofClient.WEB_REMIX.userAgent)
+                if (!cookie.isNullOrBlank()) header("Cookie", cookie)
+            }
+            if (resp.status.value in 200..299) resp.bodyAsText() else null
+        }.getOrNull() ?: return null
+
+        val jsUrl = Regex(""""(?:PLAYER_JS_URL|jsUrl)"\s*:\s*"([^"]+)"""")
+            .find(html)?.groupValues?.get(1)?.replace("\\/", "/")
+            ?: return null
+        val sts = Regex(""""STS"\s*:\s*(\d+)""")
+            .find(html)?.groupValues?.get(1)?.toIntOrNull()
+            ?: return null
+        if (isPremium == null && isLoggedIn()) {
+            Regex(""""IS_SUBSCRIBER"\s*:\s*(true|false)""").find(html)?.groupValues?.get(1)
+                ?.toBooleanStrictOrNull()?.let { isPremium = it }
+        }
+        cachedWebJsUrl = jsUrl
+        cachedSts = sts
+        return jsUrl to sts
+    }
+
     suspend fun postPlayer(
         videoId: String,
         client: SpoofClient,
+        signatureTimestamp: Int? = null,
     ): JsonObject {
         val cookie = if (client.isWebClient) getCookie() else null
         val visitor = cachedVisitorData
@@ -168,6 +203,13 @@ internal class InnertubeClient(
             put("videoId", videoId)
             put("contentCheckOk", true)
             put("racyCheckOk", true)
+            if (signatureTimestamp != null) {
+                putJsonObject("playbackContext") {
+                    putJsonObject("contentPlaybackContext") {
+                        put("signatureTimestamp", signatureTimestamp)
+                    }
+                }
+            }
         }
         val base = if (client == SpoofClient.WEB_REMIX) YTM_API_BASE else YT_API_BASE
         val url = "$base/player?prettyPrint=false"
@@ -479,6 +521,7 @@ internal class InnertubeClient(
             hasPaidMembership -> true
             else -> null
         }
+        this.isPremium = isPremium
         return AccountInfo(name = name, avatar = avatar, handle = handle, isPremium = isPremium)
     }
 
