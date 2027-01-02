@@ -845,6 +845,7 @@ internal object InnertubeParsers {
         highQuality: Boolean,
         enableVideo: Boolean,
         resolvedUrls: Map<Int, String> = emptyMap(),
+        forceOriginalAudio: Boolean = true,
     ): Track {
         val details = playerJson.objOrNull("videoDetails")
         val streaming = playerJson.objOrNull("streamingData")
@@ -869,7 +870,23 @@ internal object InnertubeParsers {
         val bestAudioMime = bestAudio?.strOrNull("mimeType")?.substringBefore(';')?.trim()
 
         val adaptiveSet = adaptive.toSet()
-        for (el in adaptive + progressive) {
+        // When Force Original Audio is on, sort original audio tracks (.4 / "original") ahead of
+        // AI-dubbed tracks so deduplication by itag always keeps the original artist audio.
+        val orderedAdaptive = if (forceOriginalAudio) {
+            adaptive.sortedByDescending { el ->
+                val track = el.objOrNull()?.objOrNull("audioTrack") ?: return@sortedByDescending 0
+                val trackId = track.strOrNull("id").orEmpty()
+                val name = track.strOrNull("displayName").orEmpty()
+                when {
+                    trackId.endsWith(".4") || name.contains("original", ignoreCase = true) -> 2
+                    track["audioIsDefault"]?.toString() == "true" -> 1
+                    else -> 0
+                }
+            }
+        } else {
+            adaptive
+        }
+        for (el in orderedAdaptive + progressive) {
             val f = el.objOrNull() ?: continue
             val itag = f.intOrNull("itag") ?: continue
             val mimeRaw = f.strOrNull("mimeType") ?: continue

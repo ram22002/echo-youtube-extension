@@ -86,6 +86,12 @@ val youtubeMusic = extension {
         default = true,
         summary = "Fall back to synced YouTube video captions (line- or word-synced) when lyrics are missing.",
     )
+    val forceOriginalAudio by settings.switch(
+        key = "force_original_audio",
+        title = "Force Original Audio",
+        default = true,
+        summary = "Prefer the original audio track over AI-dubbed tracks on multi-language videos.",
+    )
 
     val api = InnertubeClient(
         http = http,
@@ -571,6 +577,7 @@ val youtubeMusic = extension {
             highQuality = highQuality.value,
             enableVideo = enableVideo.value,
             resolvedUrls = solved,
+            forceOriginalAudio = forceOriginalAudio.value,
         )
         return loaded.takeIf { t ->
             t.streamables.any { it.id == "itag_774" || it.id == "itag_141" }
@@ -579,7 +586,7 @@ val youtubeMusic = extension {
 
     tracks {
         load { partial ->
-            val cacheKey = "${partial.id}|${enableVideo.value}|${spoofClientSetting.value}"
+            val cacheKey = "${partial.id}|${enableVideo.value}|${spoofClientSetting.value}|${forceOriginalAudio.value}"
             val initialNow = kotlin.time.Clock.System.now().toEpochMilliseconds()
             getCachedTrack(cacheKey, initialNow)?.let { return@load it }
 
@@ -652,6 +659,7 @@ val youtubeMusic = extension {
                                             fallback = partial,
                                             highQuality = highQuality.value,
                                             enableVideo = enableVideo.value,
+                                            forceOriginalAudio = forceOriginalAudio.value,
                                         ).takeIf { t -> t.streamables.isNotEmpty() }
                                     }
                                     if (loaded != null && winner.complete(loaded)) {
@@ -685,6 +693,7 @@ val youtubeMusic = extension {
                             fallback = partial,
                             highQuality = highQuality.value,
                             enableVideo = enableVideo.value,
+                            forceOriginalAudio = forceOriginalAudio.value,
                         )
                         if (loaded.streamables.isNotEmpty()) {
                             return@withLock finalizeTrack(loaded)
@@ -716,7 +725,7 @@ val youtubeMusic = extension {
                         http = http,
                         logger = this@extension.log,
                         onRefresh = {
-                            val cacheKey = "${track.id}|${enableVideo.value}|${spoofClientSetting.value}"
+                            val cacheKey = "${track.id}|${enableVideo.value}|${spoofClientSetting.value}|${forceOriginalAudio.value}"
                             trackCache.remove(cacheKey)
                             var refreshed: RefreshedStreamUrl? = null
                             if (streamable.id == "itag_774" || streamable.id == "itag_141") {
@@ -739,6 +748,7 @@ val youtubeMusic = extension {
                                     fallback = track,
                                     highQuality = highQuality.value,
                                     enableVideo = enableVideo.value,
+                                    forceOriginalAudio = forceOriginalAudio.value,
                                 )
                                 val match = parsed.streamables.firstOrNull { it.id == streamable.id }
                                     ?: parsed.streamables.firstOrNull { it.kind == Streamable.Kind.Audio }
@@ -820,6 +830,7 @@ val youtubeMusic = extension {
             highQuality = highQuality.value,
             enableVideo = enableVideo.value,
             resolvedUrls = solved,
+            forceOriginalAudio = forceOriginalAudio.value,
         )
         return loaded.takeIf { t ->
             t.streamables.any { it.id == "itag_774" || it.id == "itag_141" }
@@ -952,6 +963,7 @@ val youtubeMusic = extension {
             highQuality = highQuality.value,
             enableVideo = enableVideo.value,
             resolvedUrls = solved,
+            forceOriginalAudio = forceOriginalAudio.value,
         )
         return loaded.takeIf { t ->
             t.streamables.any { it.id == "itag_774" || it.id == "itag_141" }
@@ -1083,6 +1095,7 @@ val youtubeMusic = extension {
             highQuality = highQuality.value,
             enableVideo = enableVideo.value,
             resolvedUrls = solved,
+            forceOriginalAudio = forceOriginalAudio.value,
         )
         return loaded.takeIf { t ->
             t.streamables.any { it.id == "itag_774" || it.id == "itag_141" }
