@@ -17,6 +17,8 @@ import dev.brahmkshatriya.echo.models.Playlist
 import dev.brahmkshatriya.echo.models.Radio
 import dev.brahmkshatriya.echo.models.FeedItem
 import dev.brahmkshatriya.echo.models.SectionLayout
+import dev.brahmkshatriya.echo.models.StreamMedia
+import dev.brahmkshatriya.echo.models.Streamable
 import dev.brahmkshatriya.echo.models.Track
 import dev.brahmkshatriya.echo.models.WebProfile
 import dev.brahmkshatriya.echo.models.asException
@@ -553,6 +555,7 @@ val youtubeMusic = extension {
 
                     val clients = clientOrder()
                     var lastError: Throwable? = null
+                    var lastPlayability: PlayabilityStatus? = null
                     fun finalizeTrack(loaded: Track): Track {
                         val enrichedArtists = loaded.artists.map { artist ->
                             if (artist.cover != null) {
@@ -589,18 +592,19 @@ val youtubeMusic = extension {
                             var pending = fastLanes.size
                             val jobs = fastLanes.map { client ->
                                 launch {
-                                    val loaded = runCatching { api.postPlayer(partial.id, client) }
+                                    val playerJson = runCatching { api.postPlayer(partial.id, client) }
                                         .onFailure { lastError = it }
                                         .getOrNull()
-                                        ?.let {
-                                            InnertubeParsers.parseTrackDetailsAndStreamables(
-                                                playerJson = it,
-                                                fallback = partial,
-                                                highQuality = highQuality.value,
-                                                enableVideo = enableVideo.value,
-                                            )
-                                        }
-                                        ?.takeIf { it.streamables.isNotEmpty() }
+                                    val loaded = playerJson?.let {
+                                        val playability = evaluatePlayability(it)
+                                        if (playability.issue != null) lastPlayability = playability
+                                        InnertubeParsers.parseTrackDetailsAndStreamables(
+                                            playerJson = it,
+                                            fallback = partial,
+                                            highQuality = highQuality.value,
+                                            enableVideo = enableVideo.value,
+                                        ).takeIf { t -> t.streamables.isNotEmpty() }
+                                    }
                                     if (loaded != null && winner.complete(loaded)) {
                                         done.complete(Unit)
                                     } else {
@@ -625,6 +629,8 @@ val youtubeMusic = extension {
                         val playerJson = runCatching { api.postPlayer(partial.id, client) }
                             .onFailure { lastError = it }
                             .getOrNull() ?: continue
+                        val playability = evaluatePlayability(playerJson)
+                        if (playability.issue != null) lastPlayability = playability
                         val loaded = InnertubeParsers.parseTrackDetailsAndStreamables(
                             playerJson = playerJson,
                             fallback = partial,
@@ -635,6 +641,9 @@ val youtubeMusic = extension {
                             return@withLock finalizeTrack(loaded)
                         }
                     }
+                    lastPlayability?.takeIf { it.issue != null }?.let {
+                        throw it.toException(partial.id)
+                    }
                     if (lastError != null) {
                         this@extension.log.warn("All spoof clients failed for ${partial.id}: ${lastError.message}")
                     }
@@ -644,9 +653,51 @@ val youtubeMusic = extension {
                 if (!lock.isLocked) inFlightTrackLocks.remove(cacheKey)
             }
         }
-        stream { _, streamable ->
-            InnertubeParsers.streamableToMedia(streamable)
+        stream { track, streamable ->
+            val url = streamable.extras["url"]?.takeIf { it.isNotBlank() }
                 ?: throw EchoError.NotSupported.asException("Missing stream URL for ${streamable.id}")
+            val isHls = streamable.extras["hls"] == "true"
+            val isVideo = streamable.extras["isVideo"] == "true" || streamable.kind == Streamable.Kind.Video
+            if (!isHls && !isVideo && shouldUseChunkedRawStream(url, info.platform)) {
+                val initialLen = streamable.extras["contentLength"]?.toLongOrNull()
+                StreamMedia.Raw(
+                    stream = YtmChunkedAudioStream(
+                        initialUrl = url,
+                        initialContentLength = initialLen,
+                        http = http,
+                        logger = this@extension.log,
+                        onRefresh = {
+                            val cacheKey = "${track.id}|${enableVideo.value}|${spoofClientSetting.value}"
+                            trackCache.remove(cacheKey)
+                            var refreshed: RefreshedStreamUrl? = null
+                            for (client in clientOrder()) {
+                                val playerJson = runCatching { api.postPlayer(track.id, client) }.getOrNull() ?: continue
+                                val parsed = InnertubeParsers.parseTrackDetailsAndStreamables(
+                                    playerJson = playerJson,
+                                    fallback = track,
+                                    highQuality = highQuality.value,
+                                    enableVideo = enableVideo.value,
+                                )
+                                val match = parsed.streamables.firstOrNull { it.id == streamable.id }
+                                    ?: parsed.streamables.firstOrNull { it.kind == Streamable.Kind.Audio }
+                                val freshUrl = match?.extras?.get("url")?.takeIf { it.isNotBlank() }
+                                if (freshUrl != null) {
+                                    refreshed = RefreshedStreamUrl(
+                                        url = freshUrl,
+                                        contentLength = match.extras["contentLength"]?.toLongOrNull(),
+                                    )
+                                    break
+                                }
+                            }
+                            refreshed
+                        },
+                    ),
+                    mimeType = streamable.mimeType ?: "audio/webm",
+                )
+            } else {
+                InnertubeParsers.streamableToMedia(streamable)
+                    ?: throw EchoError.NotSupported.asException("Missing stream URL for ${streamable.id}")
+            }
         }
         feed { track ->
             page { _, cursor ->

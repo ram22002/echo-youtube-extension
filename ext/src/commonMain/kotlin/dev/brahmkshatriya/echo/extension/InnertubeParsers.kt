@@ -901,6 +901,9 @@ internal object InnertubeParsers {
                         put("url", url)
                         put("itag", itag.toString())
                         put("isVideo", (!isAudio).toString())
+                        f.strOrNull("contentLength")?.takeIf { it.toLongOrNull() != null }?.let {
+                            put("contentLength", it)
+                        }
                         if (codec != null) put("codec", codec)
                         if (isAdaptiveVideoOnly && bestAudioUrl != null) {
                             put("audioUrl", bestAudioUrl)
