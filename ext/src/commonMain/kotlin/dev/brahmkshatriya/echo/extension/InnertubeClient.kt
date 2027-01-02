@@ -83,6 +83,11 @@ internal class InnertubeClient(
         return cachedVisitorData
     }
 
+    suspend fun rotateVisitorData(): String? {
+        cachedVisitorData = null
+        return ensureVisitorData()
+    }
+
     suspend fun postYtm(
         endpoint: String,
         body: JsonObject,
