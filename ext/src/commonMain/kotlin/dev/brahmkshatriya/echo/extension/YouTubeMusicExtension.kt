@@ -92,6 +92,12 @@ val youtubeMusic = extension {
         default = true,
         summary = "Prefer the original audio track over AI-dubbed tracks on multi-language videos.",
     )
+    val jioSaavn320 by settings.switch(
+        key = "jiosaavn_320",
+        title = "JioSaavn 320kbps Streams",
+        default = true,
+        summary = "Fetch 320kbps AAC from JioSaavn in parallel when title, artist, and duration match.",
+    )
 
     val api = InnertubeClient(
         http = http,
@@ -586,7 +592,7 @@ val youtubeMusic = extension {
 
     tracks {
         load { partial ->
-            val cacheKey = "${partial.id}|${enableVideo.value}|${spoofClientSetting.value}|${forceOriginalAudio.value}"
+            val cacheKey = "${partial.id}|${enableVideo.value}|${spoofClientSetting.value}|${forceOriginalAudio.value}|${jioSaavn320.value}"
             val initialNow = kotlin.time.Clock.System.now().toEpochMilliseconds()
             getCachedTrack(cacheKey, initialNow)?.let { return@load it }
 
@@ -597,10 +603,25 @@ val youtubeMusic = extension {
                     val nowMs = kotlin.time.Clock.System.now().toEpochMilliseconds()
                     getCachedTrack(cacheKey, nowMs)?.let { return@withLock it }
 
-                    val clients = clientOrder()
-                    var lastError: Throwable? = null
-                    var lastPlayability: PlayabilityStatus? = null
-                    fun finalizeTrack(loaded: Track): Track {
+                    coroutineScope {
+                        val clients = clientOrder()
+                        var lastError: Throwable? = null
+                        var lastPlayability: PlayabilityStatus? = null
+                        val jioDeferred = if (jioSaavn320.value && !enableVideo.value) {
+                            async {
+                                runCatching {
+                                    findJioSaavn320Stream(
+                                        http = http,
+                                        title = partial.title,
+                                        artists = partial.artists.map { it.name },
+                                        durationMs = partial.durationMs,
+                                    )
+                                }.getOrNull()
+                            }
+                        } else {
+                            null
+                        }
+                    suspend fun finalizeTrack(loaded: Track): Track {
                         val enrichedArtists = loaded.artists.map { artist ->
                             if (artist.cover != null) {
                                 cacheArtistCover(artist.id, artist.name, artist.cover)
@@ -628,9 +649,18 @@ val youtubeMusic = extension {
                                 alb.copy(cover = albCover)
                             }
                         }
+                        val jioStream = jioDeferred?.let {
+                            withTimeoutOrNull(1_200L) { it.await() }.also { _ -> it.cancel() }
+                        }
+                        val mergedStreamables = if (jioStream != null) {
+                            listOf(jioStream) + loaded.streamables
+                        } else {
+                            loaded.streamables
+                        }
                         val finalTrack = loaded.copy(
                             artists = if (enrichedArtists != loaded.artists) enrichedArtists else loaded.artists,
                             album = enrichedAlbum,
+                            streamables = mergedStreamables,
                         )
                         putCachedTrack(cacheKey, finalTrack, nowMs)
                         return finalTrack
@@ -644,7 +674,7 @@ val youtubeMusic = extension {
                         null
                     }
                     if (premiumTrack != null) {
-                        return@withLock finalizeTrack(premiumTrack)
+                        return@coroutineScope finalizeTrack(premiumTrack)
                     }
 
                     val remaining = if (spoofClientSetting.value == "auto" && clients.size >= 2) {
@@ -681,9 +711,9 @@ val youtubeMusic = extension {
                             jobs.forEach { it.cancel() }
                             if (winner.isCompleted) winner.await() else null
                         }
-                        if (raced != null) {
-                            return@withLock finalizeTrack(raced)
-                        }
+                            if (raced != null) {
+                                return@coroutineScope finalizeTrack(raced)
+                            }
                         clients.filterNot { it in fastLanes }
                     } else {
                         clients
@@ -703,9 +733,10 @@ val youtubeMusic = extension {
                             forceOriginalAudio = forceOriginalAudio.value,
                         )
                         if (loaded.streamables.isNotEmpty()) {
-                            return@withLock finalizeTrack(loaded)
+                            return@coroutineScope finalizeTrack(loaded)
                         }
                     }
+                    jioDeferred?.cancel()
                     lastPlayability?.takeIf { it.issue != null }?.let {
                         throw it.toException(partial.id)
                     }
@@ -713,6 +744,7 @@ val youtubeMusic = extension {
                         this@extension.log.warn("All spoof clients failed for ${partial.id}: ${lastError.message}")
                     }
                     throw EchoError.Network(message = "No playable direct/HLS stream found for ${partial.id}").asException()
+                    }
                 }
             } finally {
                 if (!lock.isLocked) inFlightTrackLocks.remove(cacheKey)
@@ -732,7 +764,7 @@ val youtubeMusic = extension {
                         http = http,
                         logger = this@extension.log,
                         onRefresh = {
-                            val cacheKey = "${track.id}|${enableVideo.value}|${spoofClientSetting.value}|${forceOriginalAudio.value}"
+                            val cacheKey = "${track.id}|${enableVideo.value}|${spoofClientSetting.value}|${forceOriginalAudio.value}|${jioSaavn320.value}"
                             trackCache.remove(cacheKey)
                             runCatching { api.rotateVisitorData() }
                             var refreshed: RefreshedStreamUrl? = null

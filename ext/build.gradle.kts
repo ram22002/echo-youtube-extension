@@ -28,6 +28,8 @@ echoExtensionRepo {
                 "*.googlevideo.com",
                 "*.googleusercontent.com",
                 "unison.boidu.dev",
+                "www.jiosaavn.com",
+                "*.saavncdn.com",
             )
             webView(
                 "music.youtube.com",
