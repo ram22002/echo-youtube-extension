@@ -957,7 +957,22 @@ internal object InnertubeParsers {
         }
 
         val sorted = streamables.sortedByDescending {
-            (if (it.kind == Streamable.Kind.Audio) 10_000_000 else 0) + it.quality
+            val isPreferredKind = if (enableVideo) {
+                it.kind == Streamable.Kind.Video
+            } else {
+                it.kind == Streamable.Kind.Audio
+            }
+            val codecBonus = if (it.kind == Streamable.Kind.Video) {
+                val codec = it.extras["codec"].orEmpty()
+                when {
+                    "avc1" in codec -> 2
+                    "vp9" in codec -> 1
+                    else -> 0
+                }
+            } else {
+                0
+            }
+            (if (isPreferredKind) 10_000_000 else 0) + it.quality * 10 + codecBonus
         }
 
         val durationMs = details?.strOrNull("lengthSeconds")?.toLongOrNull()?.times(1000L)

@@ -548,8 +548,12 @@ internal class InnertubeClient(
     }.getOrNull()
 
     suspend fun fetchCaptionBody(baseUrl: String): JsonObject? = runCatching {
-        val url = if (baseUrl.contains("fmt=")) baseUrl
-        else if ('?' in baseUrl) "$baseUrl&fmt=json3" else "$baseUrl?fmt=json3"
+        val url = when {
+            Regex("""[?&]fmt=""").containsMatchIn(baseUrl) ->
+                baseUrl.replace(Regex("""([?&]fmt=)[^&]*"""), "$1json3")
+            '?' in baseUrl -> "$baseUrl&fmt=json3"
+            else -> "$baseUrl?fmt=json3"
+        }
         val resp = http.get(url) { header("User-Agent", SpoofClient.WEB.userAgent) }
         if (resp.status.value !in 200..299) return@runCatching null
         json.parseToJsonElement(resp.bodyAsText()).jsonObject
