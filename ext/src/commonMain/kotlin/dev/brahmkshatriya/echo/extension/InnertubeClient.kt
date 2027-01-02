@@ -433,7 +433,14 @@ internal class InnertubeClient(
         )
     }
 
-    suspend fun fetchAccountInfo(): Pair<String, String>? {
+    data class AccountInfo(
+        val name: String,
+        val avatar: String,
+        val handle: String?,
+        val isPremium: Boolean?,
+    )
+
+    suspend fun fetchAccountInfo(): AccountInfo? {
         val resp = runCatching {
             postYtm("account/account_menu", buildJsonObject {}, requireAuth = true)
         }.getOrNull() ?: return null
@@ -448,7 +455,31 @@ internal class InnertubeClient(
             ?: return null
         val name = header.objOrNull("accountName")?.joinedRuns() ?: "YouTube Music User"
         val avatar = header.objOrNull("accountPhoto")?.bestThumbnailUrl(highQuality = true).orEmpty()
-        return name to avatar
+        val handle = header.objOrNull("channelHandle")?.joinedRuns()
+            ?: header.objOrNull("email")?.joinedRuns()
+
+        var hasUpgradePrompt = false
+        var hasPaidMembership = false
+        fun walkMenu(el: kotlinx.serialization.json.JsonElement) {
+            when (el) {
+                is JsonObject -> {
+                    when (el.strOrNull("browseId")) {
+                        "SPunlimited" -> hasUpgradePrompt = true
+                        "FEmusic_paid_memberships", "SPaccount_overview" -> hasPaidMembership = true
+                    }
+                    el.values.forEach(::walkMenu)
+                }
+                is kotlinx.serialization.json.JsonArray -> el.forEach(::walkMenu)
+                else -> {}
+            }
+        }
+        walkMenu(resp)
+        val isPremium = when {
+            hasUpgradePrompt -> false
+            hasPaidMembership -> true
+            else -> null
+        }
+        return AccountInfo(name = name, avatar = avatar, handle = handle, isPremium = isPremium)
     }
 
     suspend fun fetchLrcLib(

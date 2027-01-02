@@ -172,6 +172,25 @@ val youtubeMusic = extension {
     }
 
     // ── Auth ─────────────────────────────────────────────────────────────────
+    fun buildLoggedInAccount(info: InnertubeClient.AccountInfo?): Account {
+        val plan = when (info?.isPremium) {
+            true -> "Premium"
+            false -> "Free"
+            null -> null
+        }
+        val subtitle = listOfNotNull(plan, info?.handle?.takeIf { it.isNotBlank() })
+            .joinToString(" • ")
+            .ifBlank { null }
+        val extras = info?.isPremium?.let { mapOf("is_premium" to it.toString()) } ?: emptyMap()
+        return Account(
+            id = "ytm_account",
+            name = info?.name ?: "YouTube Music User",
+            avatar = info?.avatar?.takeIf { it.isNotBlank() }?.toImageSource(),
+            subtitle = subtitle,
+            extras = extras,
+        )
+    }
+
     auth {
         onAccountChanged { account, secrets ->
             api.setCachedCookie(if (account != null) secrets[CREDENTIAL_COOKIE_KEY] else null)
@@ -204,13 +223,8 @@ val youtubeMusic = extension {
                     throw EchoError.LoginRequired.asException("Could not find SAPISID cookie after login")
                 }
                 api.setCachedCookie(cookieStr)
-                val (name, avatar) = api.fetchAccountInfo() ?: ("YouTube Music User" to "")
                 AuthResult(
-                    account = Account(
-                        id = "ytm_account",
-                        name = name,
-                        avatar = avatar.takeIf { it.isNotBlank() }?.toImageSource(),
-                    ),
+                    account = buildLoggedInAccount(api.fetchAccountInfo()),
                     secrets = mapOf(CREDENTIAL_COOKIE_KEY to cookieStr),
                 )
             }
@@ -231,13 +245,8 @@ val youtubeMusic = extension {
                     throw EchoError.LoginRequired.asException("Cookie must contain SAPISID or __Secure-3PAPISID")
                 }
                 api.setCachedCookie(raw)
-                val (name, avatar) = api.fetchAccountInfo() ?: ("YouTube Music User" to "")
                 AuthResult(
-                    account = Account(
-                        id = "ytm_account",
-                        name = name,
-                        avatar = avatar.takeIf { it.isNotBlank() }?.toImageSource(),
-                    ),
+                    account = buildLoggedInAccount(api.fetchAccountInfo()),
                     secrets = mapOf(CREDENTIAL_COOKIE_KEY to raw),
                 )
             }
