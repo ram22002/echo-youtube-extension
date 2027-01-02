@@ -14,75 +14,121 @@ import kotlin.io.encoding.ExperimentalEncodingApi
 import kotlin.math.abs
 
 private val jioJson = Json { ignoreUnknownKeys = true }
+private val variantTags = listOf("remix", "lofi", "slowed", "reverb", "mashup", "cover", "instrumental", "karaoke", "unplugged", "8d", "live", "acoustic")
+
+internal data class JioSaavnMatch(
+    val streamable: Streamable,
+    val durationMs: Long?,
+)
 
 internal suspend fun findJioSaavn320Stream(
     http: HttpClient,
     title: String,
     artists: List<String>,
     durationMs: Long?,
-): Streamable? {
+): JioSaavnMatch? {
     val cleanTitle = cleanSearchTerm(title)
     if (cleanTitle.isBlank()) return null
-    val primaryArtist = artists.firstOrNull()?.trim().orEmpty()
-    val query = if (primaryArtist.isNotBlank()) "$cleanTitle $primaryArtist" else cleanTitle
-    val url = "https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=web6dot0&q=${query.encodeURLParameter()}&p=1&n=5"
+    val cleanArtists = artists
+        .flatMap { it.split(",", "&", " and ", " x ", " X ", "×") }
+        .map { it.replace(Regex("""\s*-\s*Topic$""", RegexOption.IGNORE_CASE), "").trim() }
+        .filter { it.isNotBlank() && !it.equals("Various Artists", ignoreCase = true) }
+
+    val artistQuery = cleanArtists.take(2).joinToString(" ")
+    val query = if (artistQuery.isNotBlank()) "$cleanTitle $artistQuery" else cleanTitle
+    val url = "https://www.jiosaavn.com/api.php?__call=search.getResults&_format=json&_marker=0&api_version=4&ctx=web6dot0&q=${query.encodeURLParameter()}&p=1&n=8"
     val resp = http.get(url) { header("User-Agent", "Mozilla/5.0") }
     if (resp.status.value !in 200..299) return null
     val root = jioJson.parseToJsonElement(resp.bodyAsText()).jsonObject
     val results = root["results"]?.jsonArray ?: return null
 
     val normTargetTitle = normalizeMeta(cleanTitle)
-    val normArtists = artists.map { normalizeMeta(it) }.filter { it.isNotBlank() }
+    val rawTitleLower = title.lowercase()
+    val normArtists = cleanArtists.map(::normalizeMeta).filter { it.length >= 2 }
+
+    var bestScore = Int.MIN_VALUE
+    var bestMatch: JioSaavnMatch? = null
 
     for (el in results) {
         val obj = el.objOrNull() ?: continue
         val more = obj.objOrNull("more_info") ?: continue
         val encUrl = more.strOrNull("encrypted_media_url")?.takeIf { it.isNotBlank() } ?: continue
-        val candTitle = normalizeMeta(cleanSearchTerm(obj.strOrNull("title").orEmpty()))
-        if (candTitle.isEmpty()) continue
-        val titleOk = candTitle == normTargetTitle ||
-            (normTargetTitle.length >= 4 && (candTitle.contains(normTargetTitle) || normTargetTitle.contains(candTitle)))
-        if (!titleOk) continue
 
-        if (durationMs != null && durationMs > 0L) {
-            val candDurMs = more.strOrNull("duration")?.toLongOrNull()?.times(1000L)
-                ?: more.longOrNull("duration")?.times(1000L)
-                ?: continue
-            if (abs(candDurMs - durationMs) > 5_000L) continue
+        val rawCandTitle = decodeHtml(obj.strOrNull("title").orEmpty())
+        val candLower = rawCandTitle.lowercase()
+        // Reject remix/lofi/slowed/cover/mashup unless the YTM title itself asks for it
+        if (variantTags.any { tag -> tag in candLower && tag !in rawTitleLower }) continue
+
+        val candTitle = normalizeMeta(cleanSearchTerm(rawCandTitle))
+        if (candTitle.isEmpty()) continue
+        val titleScore = when {
+            candTitle == normTargetTitle -> 100
+            normTargetTitle.length >= 4 && (candTitle.contains(normTargetTitle) || normTargetTitle.contains(candTitle)) -> 40
+            else -> continue
         }
 
+        val candDurMs = more.strOrNull("duration")?.toLongOrNull()?.times(1000L)
+            ?: more.longOrNull("duration")?.times(1000L)
+        if (durationMs != null && durationMs > 0L) {
+            if (candDurMs == null || abs(candDurMs - durationMs) > 6_000L) continue
+        }
+
+        val subRaw = decodeHtml(obj.strOrNull("subtitle").orEmpty())
+        val subNorm = normalizeMeta(subRaw)
+        val primaryMap = more.objOrNull("artistMap")?.arrOrNull("primary_artists")
+            ?.mapNotNull { it.objOrNull()?.strOrNull("name")?.let { n -> normalizeMeta(decodeHtml(n)) } }
+            .orEmpty()
+        var artistHits = 0
         if (normArtists.isNotEmpty()) {
-            val subNorm = normalizeMeta(obj.strOrNull("subtitle").orEmpty())
-            val primaryMap = more.objOrNull("artistMap")?.arrOrNull("primary_artists")
-                ?.mapNotNull { it.objOrNull()?.strOrNull("name")?.let(::normalizeMeta) }
-                .orEmpty()
-            val artistOk = normArtists.any { a ->
+            artistHits = normArtists.count { a ->
                 subNorm.contains(a) || primaryMap.any { it.contains(a) || a.contains(it) }
             }
-            if (!artistOk) continue
+            if (artistHits == 0) continue
         }
 
-        val decrypted = decryptJioSaavnUrl(encUrl) ?: continue
         val is320 = more.strOrNull("320kbps") == "true"
+        val durScore = if (durationMs != null && durationMs > 0L && candDurMs != null) {
+            (60 - (abs(candDurMs - durationMs) / 100L).toInt()).coerceAtLeast(0)
+        } else {
+            0
+        }
+        val score = titleScore + durScore + (artistHits * 25) + (if (is320) 20 else 0)
+        if (score <= bestScore) continue
+
+        val decrypted = decryptJioSaavnUrl(encUrl) ?: continue
         val finalUrl = decrypted
             .replace("http://", "https://")
             .let { if (is320) it.replace("_96.mp4", "_320.mp4") else it.replace("_96.mp4", "_160.mp4") }
         val kbps = if (is320) 320_000 else 160_000
-        return Streamable(
-            id = "jiosaavn_${if (is320) 320 else 160}",
-            kind = Streamable.Kind.Audio,
-            quality = kbps,
-            label = if (is320) "JioSaavn 320k" else "JioSaavn 160k",
-            mimeType = "audio/mp4",
-            bitrate = kbps,
-            extras = mapOf("url" to finalUrl),
+        bestScore = score
+        bestMatch = JioSaavnMatch(
+            streamable = Streamable(
+                id = "jiosaavn_${if (is320) 320 else 160}",
+                kind = Streamable.Kind.Audio,
+                quality = kbps,
+                label = if (is320) "JioSaavn 320k" else "JioSaavn 160k",
+                mimeType = "audio/mp4",
+                bitrate = kbps,
+                extras = mapOf("url" to finalUrl),
+            ),
+            durationMs = candDurMs,
         )
     }
-    return null
+    return bestMatch
 }
 
-private fun cleanSearchTerm(raw: String): String = raw
-    .replace(Regex("""\s*[\(\[](?:official|lyric|lyrics|audio|video|hd|4k|feat\.?|ft\.?)[^\)\]]*[\)\]]""", RegexOption.IGNORE_CASE), "")
+private fun decodeHtml(s: String): String = s
+    .replace("&amp;", "&")
+    .replace("&quot;", "\"")
+    .replace("&#039;", "'")
+    .replace("&#39;", "'")
+    .replace("&apos;", "'")
+    .replace("&lt;", "<")
+    .replace("&gt;", ">")
+
+private fun cleanSearchTerm(raw: String): String = decodeHtml(raw)
+    .replace(Regex("""\s*[\(\[](?:official|lyric|lyrics|audio|video|hd|4k|feat\.?|ft\.?|from\s+)[^\)\]]*[\)\]]""", RegexOption.IGNORE_CASE), "")
+    .replace(Regex("""\s*-\s*(?:Topic|Official.*)$""", RegexOption.IGNORE_CASE), "")
     .replace(Regex("""\s+"""), " ")
     .trim()
 

@@ -649,11 +649,16 @@ val youtubeMusic = extension {
                                 alb.copy(cover = albCover)
                             }
                         }
-                        val jioStream = jioDeferred?.let {
+                        val jioMatch = jioDeferred?.let {
                             withTimeoutOrNull(1_200L) { it.await() }.also { _ -> it.cancel() }
                         }
-                        val mergedStreamables = if (jioStream != null) {
-                            listOf(jioStream) + loaded.streamables
+                        val validJioStream = jioMatch?.takeIf { m ->
+                            val ytDur = loaded.durationMs
+                            val jioDur = m.durationMs
+                            ytDur == null || ytDur <= 0L || jioDur == null || kotlin.math.abs(jioDur - ytDur) <= 6_000L
+                        }?.streamable
+                        val mergedStreamables = if (validJioStream != null) {
+                            listOf(validJioStream) + loaded.streamables
                         } else {
                             loaded.streamables
                         }
